@@ -451,58 +451,62 @@
   let oppPeekWatchdog = null;
   let lastPeekEmitTs = 0;
 
-  const isWeChatBrowser = /MicroMessenger/i.test(navigator.userAgent || '');
+  function genSyncRoomCode() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let out = '';
+    for (let i = 0; i < 4; i++) {
+      out += chars[Math.floor(Math.random() * chars.length)];
+    }
+    return out;
+  }
 
   function buildRoomInvitePayload(roomCode) {
     const code = String(roomCode || '').trim().toUpperCase();
     const url = code ? `${window.location.origin}/dice?room=${code}` : window.location.href;
-    const title = code ? `来一局 · 房间${code} 邀你摇骰吹牛` : '来一局 · 邀你摇骰吹牛';
-    const text = `来一局大话骰！点开直接进房：${url}（门禁暗号：6868）`;
+    const title = `来一局 · 3D大话骰（房间 ${code}）`;
+    const text = '快来和我面对面摇骰吹牛！门禁暗号：6868';
     return { code, url, title, text };
   }
 
-  async function triggerSmartShareFlow() {
-    const roomCode = state.currentRoom ? state.currentRoom.code : '';
-    const { code, url, title, text } = buildRoomInvitePayload(roomCode);
+  function ensureRoomRegisteredAsync(roomId) {
+    if (state.currentRoom && state.currentRoom.code === roomId) return;
+    const sock = ensureSocket();
+    if (!sock) return;
+    const emitCreate = () => sock.emit('create_room', { gameId: 'liarsdice', code: roomId });
+    if (state.socketAuthed) emitCreate();
+    else sock.once('auth_ok', emitCreate);
+  }
 
-    // 1. Lock URL & page title immediately so WeChat native top-right share grabs this exact room
-    if (code) {
-      window.history.replaceState(null, '', `/dice?room=${code}`);
-    }
+  function fallbackShareCopy(roomId, url) {
+    const msg = `来一局 · 3D大话骰（房间 ${roomId}）\n快来和我面对面摇骰吹牛！门禁暗号：6868\n${url}`;
+    copyText(msg).then((ok) => {
+      showToast(ok ? `已复制房间 #${roomId} 邀请链接` : url);
+    });
+    showInvitePosterNow();
+  }
+
+  // Strictly synchronous user-gesture handler: zero await / setTimeout before navigator.share()
+  function triggerNativeShareSync() {
+    const roomId = (state.currentRoom && state.currentRoom.code)
+      || state.pendingShareRoomCode
+      || genSyncRoomCode();
+    state.pendingShareRoomCode = roomId;
+
+    const { url, title, text } = buildRoomInvitePayload(roomId);
+    window.history.replaceState(null, '', `/dice?room=${roomId}`);
     document.title = title;
 
-    // 2. Dual-copy invite message to clipboard right away
-    await copyText(text);
-
-    // 3. Branch cleanly by browser environment (zero unsigned wx.config dependency!)
-    const guideEl = $('wx-share-guide');
-    const arrowWrap = $('wx-guide-arrow-wrap');
-    const guideTitle = $('wx-guide-title');
-    const guideSub = $('wx-guide-sub');
-    const openWxBtn = $('btn-wx-open-app');
-
-    if (isWeChatBrowser) {
-      if (arrowWrap) arrowWrap.classList.remove('hidden');
-      if (openWxBtn) openWxBtn.classList.add('hidden');
-      if (guideTitle) guideTitle.textContent = title;
-      if (guideSub) guideSub.textContent = '✅ 邀请链接也已复制，可直接粘贴发群里';
-      if (guideEl) guideEl.classList.remove('hidden');
-      return;
-    }
-
     if (typeof navigator.share === 'function') {
-      try {
-        await navigator.share({ title, text, url });
-        return;
-      } catch (_) {}
+      navigator.share({ title, text, url }).catch((err) => {
+        if (err && err.name === 'AbortError') return;
+        fallbackShareCopy(roomId, url);
+      });
+    } else {
+      fallbackShareCopy(roomId, url);
     }
 
-    // External browser fallback: show card with one-tap "一键打开微信去粘贴" (weixin://) + QR
-    if (arrowWrap) arrowWrap.classList.add('hidden');
-    if (openWxBtn) openWxBtn.classList.remove('hidden');
-    if (guideTitle) guideTitle.textContent = title;
-    if (guideSub) guideSub.textContent = '✅ 邀请链接已复制到剪贴板，点下方直接打开微信粘贴发给好友！';
-    if (guideEl) guideEl.classList.remove('hidden');
+    // Register room on backend asynchronously AFTER navigator.share has been synchronously invoked
+    ensureRoomRegisteredAsync(roomId);
   }
 
   async function showInvitePosterNow() {
@@ -1218,7 +1222,7 @@
 
       if (state.openPosterAfterCreate) {
         state.openPosterAfterCreate = false;
-        triggerSmartShareFlow();
+        showInvitePosterNow();
       } else if (state.copyAfterCreate) {
         state.copyAfterCreate = false;
         const url = `${window.location.origin}/dice?room=${data.room.code}`;
@@ -1794,59 +1798,10 @@
       btnVoicePtt.addEventListener('pointercancel', stopPttBtn);
     }
 
-    const openInvitePoster = async () => {
-      // If in solo mode, silently create a 2-player room first so URL has ?room=XXXX!
-      if (state.mode !== 'online' || !state.currentRoom) {
-        const sock = ensureSocket();
-        if (sock) {
-          state.openPosterAfterCreate = true;
-          const emitCreate = () => sock.emit('create_room', { gameId: 'liarsdice' });
-          if (sock.connected) emitCreate();
-          else sock.once('auth_ok', emitCreate);
-          showToast('正在创建双人对战房...');
-          return;
-        }
-      }
-      triggerSmartShareFlow();
-    };
-
-    if ($('btn-wx-guide-close')) {
-      $('btn-wx-guide-close').onclick = () => $('wx-share-guide').classList.add('hidden');
-    }
-    if ($('wx-share-guide')) {
-      $('wx-share-guide').onclick = (e) => {
-        if (e.target.id === 'wx-share-guide') $('wx-share-guide').classList.add('hidden');
-      };
-    }
-    if ($('btn-wx-open-app')) {
-      $('btn-wx-open-app').onclick = () => {
-        const roomCode = state.currentRoom ? state.currentRoom.code : '';
-        const { text } = buildRoomInvitePayload(roomCode);
-        copyText(text);
-        showToast('正在打开微信，直接粘贴发送即可');
-        setTimeout(() => { window.location.href = 'weixin://'; }, 120);
-      };
-    }
-    if ($('btn-wx-guide-copy')) {
-      $('btn-wx-guide-copy').onclick = () => {
-        const roomCode = state.currentRoom ? state.currentRoom.code : '';
-        const { text, url } = buildRoomInvitePayload(roomCode);
-        copyText(text).then((ok) => {
-          showToast(ok ? '已复制邀请链接，快去微信粘贴发给好友！' : url);
-        });
-      };
-    }
-    if ($('btn-wx-guide-poster')) {
-      $('btn-wx-guide-poster').onclick = () => {
-        $('wx-share-guide').classList.add('hidden');
-        showInvitePosterNow();
-      };
-    }
-
-    $('btn-poster-open').onclick = () => openInvitePoster();
+    $('btn-poster-open').onclick = () => triggerNativeShareSync();
     $('btn-drawer-poster').onclick = () => {
       $('menu-drawer').classList.add('hidden');
-      openInvitePoster();
+      triggerNativeShareSync();
     };
     $('btn-poster-close').onclick = () => $('poster-modal').classList.add('hidden');
     $('poster-modal').onclick = (e) => {

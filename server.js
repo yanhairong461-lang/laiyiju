@@ -509,7 +509,10 @@ io.on('connection', (socket) => {
       handleLeaveRoom(socket, user);
     }
 
-    const code = generateRoomCode();
+    const requestedCode = sanitizeText(payload.code, 4).toUpperCase();
+    const code = (/^[A-Z0-9]{4}$/.test(requestedCode) && !rooms.has(requestedCode))
+      ? requestedCode
+      : generateRoomCode();
     const room = {
       code,
       gameId: game.meta.id,
