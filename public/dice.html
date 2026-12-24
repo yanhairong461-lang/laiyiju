@@ -34,11 +34,13 @@
         <span id="peek-pct" class="peek-pct"></span>
       </div>
 
-      <!-- 对手 3D 骰盅上方悬浮铭牌与叫点/戳一戳气泡（仅双人联机显示） -->
+      <!-- 对手 3D 骰盅上方悬浮身份卡（头像、昵称、实时麦克风状态）与叫点/戳一戳气泡 -->
       <div id="opp-cup-anchor" class="opp-cup-anchor hidden" aria-hidden="true">
         <div id="opp-bid-bubble" class="opp-bid-bubble hidden"></div>
         <div id="opp-nameplate" class="opp-nameplate">
+          <span id="opp-avatar" class="opp-avatar">🦊</span>
           <span id="opp-name-text" class="opp-name-text"></span>
+          <span id="opp-mic-status" class="opp-mic-status" title="麦克风状态">🎙️</span>
           <span id="opp-wave" class="voice-bars opp-wave hidden" aria-hidden="true"><i></i><i></i><i></i></span>
         </div>
       </div>
@@ -94,8 +96,8 @@
             <div id="bid-face-row" class="bid-face-row"></div>
           </div>
           <div class="bid-submit-row">
+            <button id="btn-bid-challenge" class="bid-challenge-btn" type="button">开! (抓吹牛)</button>
             <button id="btn-bid-submit" class="bid-submit-btn" type="button">确认叫点</button>
-            <button id="btn-bid-challenge" class="bid-challenge-btn" type="button">开! 抓吹牛</button>
           </div>
         </div>
         <div id="bid-controls-wait" class="bid-controls-wait hidden">
@@ -298,6 +300,31 @@
       </div>
     </div>
 
+    <!-- 微信右上角一键分享引导遮罩层 -->
+    <div id="wx-share-guide" class="wx-share-guide hidden" role="dialog" aria-label="微信分享引导">
+      <div class="wx-guide-arrow-wrap">
+        <svg class="wx-guide-arrow-svg" viewBox="0 0 90 90" fill="none" aria-hidden="true">
+          <path d="M 16 74 Q 58 58 72 14" stroke="#f2dca6" stroke-width="2.6" stroke-dasharray="6 5" stroke-linecap="round" />
+          <path d="M 59 22 L 73 12 L 80 28" stroke="#f2dca6" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <div class="wx-guide-tip">点击右上角「···」分享给微信好友或群</div>
+      </div>
+      <div class="wx-guide-card">
+        <div class="wx-guide-card-head">
+          <img class="wx-guide-logo" src="/assets/logo.png" alt="来一局" />
+          <div class="wx-guide-meta">
+            <div id="wx-guide-title" class="wx-guide-title">【来一局】大话骰</div>
+            <div class="wx-guide-desc">双人联机吹牛，语音开麦，快来戳我骰盅！点开即玩</div>
+          </div>
+        </div>
+        <div class="wx-guide-actions">
+          <button id="btn-wx-guide-copy" class="sheet-gold-btn" type="button">复制邀请口令</button>
+          <button id="btn-wx-guide-poster" class="sheet-sub-btn" type="button">二维码海报</button>
+        </div>
+        <button id="btn-wx-guide-close" class="wx-guide-close-btn" type="button">我知道了</button>
+      </div>
+    </div>
+
     <!-- 3D 初始化错误诊断栏（仅在报错时显示） -->
     <div id="webgl-error-banner" class="webgl-error-banner hidden" role="alert"></div>
 
@@ -315,5 +342,6 @@
   <script src="js/dice-poster.js" defer></script>
   <script src="js/dice-voice.js" defer></script>
   <script src="/socket.io/socket.io.js" defer></script>
+  <script src="https://res.wx.qq.com/open/js/jweixin-1.6.0.js" defer></script>
 </body>
 </html>

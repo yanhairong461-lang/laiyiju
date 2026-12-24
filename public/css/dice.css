@@ -612,10 +612,10 @@ html, body {
 
 .bid-submit-btn {
   flex: 1.45;
-  background: linear-gradient(180deg, #eb643d 0%, #b83718 100%);
-  border: 1px solid rgba(242, 220, 166, 0.72);
-  color: #fffcf5;
-  box-shadow: inset 0 1px 0 rgba(255, 236, 208, 0.45);
+  background: linear-gradient(180deg, #f2d58a 0%, #cf9f44 100%);
+  border: 1px solid rgba(255, 244, 210, 0.7);
+  color: #241503;
+  box-shadow: inset 0 1px 0 rgba(255, 250, 232, 0.52);
 }
 
 .bid-submit-btn:disabled {
@@ -624,9 +624,9 @@ html, body {
 
 .bid-challenge-btn {
   flex: 1;
-  background: linear-gradient(180deg, #f2d58a 0%, #cf9f44 100%);
-  border: 1px solid rgba(255, 244, 210, 0.65);
-  color: #241503;
+  background: linear-gradient(180deg, #eb643d 0%, #b83718 100%);
+  border: 1px solid rgba(242, 220, 166, 0.68);
+  color: #fffcf5;
 }
 
 .bid-challenge-btn:disabled {
@@ -2030,10 +2030,137 @@ html, body {
   font-weight: 600;
   letter-spacing: 0.05em;
   color: #f4dca0;
-  max-width: 116px;
+  max-width: 100px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.opp-avatar {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.opp-mic-status {
+  font-size: 11px;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+/* ====== 微信右上角分享全屏引导层 ====== */
+.wx-share-guide {
+  position: fixed;
+  inset: 0;
+  z-index: 94;
+  background: rgba(2, 8, 24, 0.86);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.wx-guide-arrow-wrap {
+  position: fixed;
+  top: calc(10px + env(safe-area-inset-top, 0px));
+  right: 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.wx-guide-arrow-svg {
+  width: 78px;
+  height: 78px;
+  animation: wxArrowBounce 1.4s ease-in-out infinite;
+  filter: drop-shadow(0 0 10px rgba(242, 220, 166, 0.55));
+}
+
+@keyframes wxArrowBounce {
+  0%, 100% { transform: translate(0, 0); }
+  50% { transform: translate(4px, -6px); }
+}
+
+.wx-guide-tip {
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(14, 38, 94, 0.92);
+  border: 1px solid rgba(242, 220, 166, 0.72);
+  color: #fff6e0;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.wx-guide-card {
+  width: 100%;
+  max-width: 320px;
+  padding: 18px 16px 16px;
+  border-radius: 22px;
+  background: linear-gradient(180deg, rgba(13, 36, 92, 0.94) 0%, rgba(5, 15, 42, 0.96) 100%);
+  border: 1px solid rgba(240, 200, 117, 0.62);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.wx-guide-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.wx-guide-logo {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  border: 1px solid rgba(240, 200, 117, 0.65);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.wx-guide-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.wx-guide-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f4dca0;
+}
+
+.wx-guide-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: rgba(250, 242, 228, 0.78);
+}
+
+.wx-guide-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.wx-guide-actions > * {
+  flex: 1;
+}
+
+.wx-guide-close-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: rgba(250, 242, 228, 0.68);
+  font-size: 13px;
+  padding: 6px;
+  cursor: pointer;
 }
 
 .opp-bid-bubble {

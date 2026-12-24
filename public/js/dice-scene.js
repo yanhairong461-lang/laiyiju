@@ -986,9 +986,31 @@
         cupShadowMat.clone()
       );
       this.oppCupShadow.rotation.x = -Math.PI / 2;
-      this.oppCupShadow.position.set(0, 0.01, -2.75);
+      this.oppCupShadow.position.set(-1.6, 0.01, -2.6);
       this.oppCupShadow.visible = false;
       this.scene.add(this.oppCupShadow);
+
+      // Independent casino-seat pedestal beneath opponent cup at 10 o'clock (-1.6, -2.6)
+      this.oppPedestal = new THREE.Group();
+      const pedBase = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.42, 1.52, 0.08, 48),
+        new THREE.MeshPhysicalMaterial({
+          color: new THREE.Color(0x091d4a).convertSRGBToLinear(),
+          roughness: 0.75,
+          metalness: 0.08,
+          clearcoat: 0.2
+        })
+      );
+      pedBase.position.y = 0.04;
+      pedBase.receiveShadow = true;
+      this.oppPedestal.add(pedBase);
+      const pedRim = new THREE.Mesh(new THREE.TorusGeometry(1.44, 0.032, 12, 64), this.goldMat);
+      pedRim.rotation.x = Math.PI / 2;
+      pedRim.position.y = 0.075;
+      this.oppPedestal.add(pedRim);
+      this.oppPedestal.position.set(-1.6, 0, -2.6);
+      this.oppPedestal.visible = false;
+      this.scene.add(this.oppPedestal);
     }
 
     buildDice() {
@@ -1068,10 +1090,10 @@
         this.diceNodes.push(makeDieNode(this.diceGroup));
       }
 
-      // Opponent's 5 dice (strictly hidden until server-authorized dualReveal showdown!)
+      // Opponent's 5 dice at 10 o'clock (-1.6, -2.6), strictly hidden until dualReveal showdown
       this.oppDiceGroup = new THREE.Group();
-      this.oppDiceGroup.position.set(0, 0, -2.75);
-      this.oppDiceGroup.scale.setScalar(0.82);
+      this.oppDiceGroup.position.set(-1.6, 0.08, -2.6);
+      this.oppDiceGroup.scale.setScalar(0.62);
       this.scene.add(this.oppDiceGroup);
       this.oppDiceNodes = [];
       for (let i = 0; i < 5; i++) {
@@ -1418,9 +1440,9 @@
           child.material = (child.geometry === pawnGeo) ? goldMat : navyMat;
         }
       });
-      this.oppCupPivot.position.set(0, 0, -2.75);
-      this.oppCupPivot.scale.setScalar(0.76);
-      this.oppCupPivot.rotation.set(0, Math.PI, 0);
+      this.oppCupPivot.position.set(-1.6, 0.08, -2.6);
+      this.oppCupPivot.scale.setScalar(0.52);
+      this.oppCupPivot.rotation.set(0, Math.PI - 0.34, 0);
       this.oppCupPivot.visible = false;
       this.scene.add(this.oppCupPivot);
     }
@@ -1603,13 +1625,13 @@
       const soloCamY = soloLookY + Math.sin(soloPitch) * soloDist;
       const soloCamZ = soloLookZ + Math.cos(soloYaw) * Math.cos(soloPitch) * soloDist;
 
-      // Duel camera: wide-enough vertical framing for cups at z=+2.35 and z=-2.75 (5.1 units apart)
-      const duelScale = aspect < 0.62 ? clamp(0.62 / Math.max(0.42, aspect), 1.0, 1.32) : 1.0;
+      // Casino 1v1 overhead camera: position(0, 8.2, 9.2), lookAt(0, 0.4, -0.6)
+      const duelScale = aspect < 0.60 ? clamp(0.60 / Math.max(0.42, aspect), 1.0, 1.24) : 1.0;
       const duelCamX = 0;
-      const duelCamY = lerp(7.8, 9.6, this.smoothDualReveal) * duelScale;
-      const duelCamZ = lerp(10.2, 8.2, this.smoothDualReveal) * duelScale;
-      const duelLookY = lerp(0.30, 0.20, this.smoothDualReveal);
-      const duelLookZ = -0.20;
+      const duelCamY = lerp(8.2, 9.6, this.smoothDualReveal) * duelScale;
+      const duelCamZ = lerp(9.2, 7.8, this.smoothDualReveal) * duelScale;
+      const duelLookY = lerp(0.40, 0.25, this.smoothDualReveal);
+      const duelLookZ = -0.60;
 
       const camX = lerp(soloCamX, duelCamX, this.smoothDuel);
       const camY = lerp(soloCamY, duelCamY, this.smoothDuel);
@@ -1621,9 +1643,9 @@
       this.camera.position.set(camX, camY, camZ);
       this.camera.lookAt(this.camLookAt);
 
-      // Self cup: solo z=0 scale=1.0 -> duel z=+2.35 scale=0.92 (100% static when idle)
-      const selfBaseZ = lerp(0, 2.35, this.smoothDuel);
-      const selfScale = lerp(1.0, 0.92, this.smoothDuel);
+      // Self cup: solo z=0 scale=1.0 -> duel foreground center (0, 0, +2.1) scale=0.95 (100% static when idle)
+      const selfBaseZ = lerp(0, 2.1, this.smoothDuel);
+      const selfScale = lerp(1.0, 0.95, this.smoothDuel);
       this.cupPivot.scale.setScalar(selfScale);
       this.diceGroup.position.set(0, 0, selfBaseZ);
       this.diceGroup.scale.setScalar(selfScale);
@@ -1649,31 +1671,34 @@
       this.cupShadow.position.set(sx * 0.7, 0.01, selfBaseZ + sz * 0.7 + selfRevealShiftZ * 0.72);
       this.cupShadow.material.opacity = clamp(1 - this.smoothPeek * 0.6 - this.smoothReveal * 0.34, 0.06, 1);
 
-      // Opponent cup: z=-2.75, scale=0.76, Y rotated 180° (100% static when idle)
+      // Opponent cup: diagonal 10 o'clock (-1.6, 0.08, -2.6), scale=0.52, facing table center
       const showOpp = this.smoothDuel > 0.02;
       this.oppCupPivot.visible = showOpp;
       this.oppCupShadow.visible = showOpp;
+      if (this.oppPedestal) this.oppPedestal.visible = showOpp;
       let oppLiftY = 0;
       if (showOpp) {
-        const oppBaseZ = -2.75;
-        oppLiftY = this.smoothOppPeek * (isDualRev ? 3.55 : 0.90);
+        const oppBaseX = -1.6;
+        const oppBaseZ = -2.6;
+        oppLiftY = this.smoothOppPeek * (isDualRev ? 2.65 : 0.45);
+        // Max 15° (0.26 rad) away-from-me peek tilt, crisp spring back on release
         const oppTiltX = isDualRev ? 0.18 * this.smoothDualReveal : (this.smoothOppPeek * 0.26);
-        const osx = this.oppShakeAmp > 0 ? Math.sin(this.time * 46 + 1.3) * this.oppShakeAmp * 0.28 : 0;
-        const osy = this.oppShakeAmp > 0 ? Math.abs(Math.cos(this.time * 39 + 0.7)) * this.oppShakeAmp * 0.16 : 0;
-        const osz = this.oppShakeAmp > 0 ? Math.cos(this.time * 41 + 0.4) * this.oppShakeAmp * 0.14 : 0;
-        const osrz = (this.oppShakeAmp > 0 ? Math.sin(this.time * 35) * this.oppShakeAmp * 0.14 : 0) +
+        const osx = this.oppShakeAmp > 0 ? Math.sin(this.time * 46 + 1.3) * this.oppShakeAmp * 0.22 : 0;
+        const osy = this.oppShakeAmp > 0 ? Math.abs(Math.cos(this.time * 39 + 0.7)) * this.oppShakeAmp * 0.12 : 0;
+        const osz = this.oppShakeAmp > 0 ? Math.cos(this.time * 41 + 0.4) * this.oppShakeAmp * 0.10 : 0;
+        const osrz = (this.oppShakeAmp > 0 ? Math.sin(this.time * 35) * this.oppShakeAmp * 0.12 : 0) +
           (this.oppPokeAmp > 0 ? Math.sin(this.time * 44) * this.oppPokeAmp * 0.14 : 0);
-        const osrx = (this.oppShakeAmp > 0 ? Math.cos(this.time * 30) * this.oppShakeAmp * 0.08 : 0) +
+        const osrx = (this.oppShakeAmp > 0 ? Math.cos(this.time * 30) * this.oppShakeAmp * 0.06 : 0) +
           (this.oppPokeAmp > 0 ? Math.cos(this.time * 38) * this.oppPokeAmp * 0.08 : 0);
-        const oppShiftZ = -this.smoothDualReveal * 1.45;
+        const oppShiftZ = -this.smoothDualReveal * 1.15;
 
-        this.oppCupPivot.position.set(osx, oppLiftY + osy, oppBaseZ + osz + oppShiftZ);
-        this.oppCupPivot.rotation.set(oppTiltX + osrx, Math.PI, osrz);
+        this.oppCupPivot.position.set(oppBaseX + osx, 0.08 + oppLiftY + osy, oppBaseZ + osz + oppShiftZ);
+        this.oppCupPivot.rotation.set(oppTiltX + osrx, Math.PI - 0.34, osrz);
 
-        const oShScale = 0.76 * (1 + this.smoothOppPeek * 0.25 + this.smoothDualReveal * 0.25);
+        const oShScale = 0.52 * (1 + this.smoothOppPeek * 0.22 + this.smoothDualReveal * 0.24);
         this.oppCupShadow.scale.set(oShScale, oShScale, 1);
-        this.oppCupShadow.position.set(osx * 0.7, 0.01, oppBaseZ + osz * 0.7 + oppShiftZ * 0.72);
-        this.oppCupShadow.material.opacity = clamp(1 - this.smoothOppPeek * 0.5 - this.smoothDualReveal * 0.4, 0.06, 1);
+        this.oppCupShadow.position.set(oppBaseX + osx * 0.7, 0.085, oppBaseZ + osz * 0.7 + oppShiftZ * 0.72);
+        this.oppCupShadow.material.opacity = clamp(1 - this.smoothOppPeek * 0.45 - this.smoothDualReveal * 0.4, 0.06, 1);
       }
 
       // Self 5 dice: ironclad zero-clipping + warm gold match glow on dualReveal
@@ -1758,10 +1783,10 @@
 
       if (this.onOppPosUpdate && this.viewW && this.viewH) {
         if (showOpp && !isDualRev) {
-          this._oppVec.set(0, (CUP_H + 1.45) * 0.76 + oppLiftY * 0.35, -2.75);
+          this._oppVec.set(-1.6, 0.08 + (CUP_H + 1.6) * 0.52 + oppLiftY * 0.35, -2.6);
           this._oppVec.project(this.camera);
           const ox = clamp((this._oppVec.x * 0.5 + 0.5) * this.viewW, 74, this.viewW - 74);
-          const oy = clamp((-this._oppVec.y * 0.5 + 0.5) * this.viewH, 96, this.viewH * 0.42);
+          const oy = clamp((-this._oppVec.y * 0.5 + 0.5) * this.viewH, 92, this.viewH * 0.44);
           if (!this._lastOppVis || Math.abs(ox - this._lastOppX) > 0.35 || Math.abs(oy - this._lastOppY) > 0.35) {
             this._lastOppVis = true;
             this._lastOppX = ox;

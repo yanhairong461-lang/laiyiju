@@ -298,6 +298,7 @@
       !$('quick-chat-popover').classList.contains('hidden') ||
       !$('pass-gate').classList.contains('hidden') ||
       !$('nick-modal').classList.contains('hidden') ||
+      !$('wx-share-guide').classList.contains('hidden') ||
       !$('poster-modal').classList.contains('hidden');
   }
 
@@ -441,6 +442,51 @@
   let oppPeekWatchdog = null;
   let lastPeekEmitTs = 0;
 
+  const isWeChatBrowser = /MicroMessenger/i.test(navigator.userAgent || '');
+
+  function configureWeChatShareData(roomCode) {
+    const url = roomCode ? `${window.location.origin}/dice?room=${roomCode}` : window.location.href;
+    const title = roomCode ? `【来一局】大话骰 6868 · 房间：${roomCode}` : '【来一局】大话骰 6868';
+    const desc = '双人联机吹牛，语音开麦，快来戳我骰盅！点开即玩';
+    const imgUrl = `${window.location.origin}/assets/logo.png`;
+    if (window.wx && typeof window.wx.ready === 'function') {
+      try {
+        window.wx.ready(() => {
+          if (typeof window.wx.updateAppMessageShareData === 'function') {
+            window.wx.updateAppMessageShareData({ title, desc, link: url, imgUrl });
+          }
+          if (typeof window.wx.updateTimelineShareData === 'function') {
+            window.wx.updateTimelineShareData({ title, link: url, imgUrl });
+          }
+        });
+      } catch (_) {}
+    }
+    return { url, title, desc };
+  }
+
+  async function triggerSmartShareFlow() {
+    const roomCode = state.currentRoom ? state.currentRoom.code : '';
+    const { url, title, desc } = configureWeChatShareData(roomCode);
+
+    if (isWeChatBrowser) {
+      const guideTitle = $('wx-guide-title');
+      if (guideTitle) guideTitle.textContent = title;
+      if ($('wx-share-guide')) $('wx-share-guide').classList.remove('hidden');
+      return;
+    }
+
+    if (typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title, text: desc, url });
+        return;
+      } catch (_) {}
+    }
+
+    const inviteMsg = `【来一局大话骰】房间暗号 ${roomCode || '6868'}，复制链接在微信打开点开即玩：${url}`;
+    const ok = await copyText(inviteMsg);
+    showToast(ok ? '已复制邀请链接，快去微信发给好友吧！' : url);
+  }
+
   async function showInvitePosterNow() {
     if (!window.LaiYiJuPoster || typeof window.LaiYiJuPoster.generate !== 'function') {
       showToast('海报组件未就绪');
@@ -475,7 +521,9 @@
     const isDuel = Boolean(opp);
     if (stage) stage.setDuelMode(isDuel);
     const nameEl = $('opp-name-text');
+    const avEl = $('opp-avatar');
     if (nameEl) nameEl.textContent = opp ? (opp.name || '') : '';
+    if (avEl) avEl.textContent = opp ? (opp.avatar || '🦊') : '🦊';
     if (!isDuel && $('opp-cup-anchor')) {
       $('opp-cup-anchor').classList.add('hidden');
     }
@@ -1023,7 +1071,7 @@
       btn.classList.add('is-muted');
       hang.classList.remove('hidden');
     } else {
-      btn.textContent = '🟢 实时连麦中';
+      btn.textContent = '🟢 实时语音中';
       btn.classList.add('is-active');
       hang.classList.remove('hidden');
     }
@@ -1118,7 +1166,7 @@
 
       if (state.openPosterAfterCreate) {
         state.openPosterAfterCreate = false;
-        showInvitePosterNow();
+        triggerSmartShareFlow();
       } else if (state.copyAfterCreate) {
         state.copyAfterCreate = false;
         const url = `${window.location.origin}/dice?room=${data.room.code}`;
@@ -1199,13 +1247,13 @@
         oppRattleTimer = setInterval(() => {
           if (window.DiceAudio) window.DiceAudio.ceramicClink(0.36);
         }, 125);
-        // Watchdog: auto-stop opponent cup shake after 1.5s if release packet dropped
+        // Watchdog: auto-stop opponent cup shake after 1.2s if release packet dropped
         oppShakeWatchdog = setTimeout(() => {
           oppShakeWatchdog = null;
           clearInterval(oppRattleTimer);
           oppRattleTimer = null;
           if (stage) stage.setOpponentShaking(false);
-        }, 1500);
+        }, 1200);
       } else if (window.DiceAudio) {
         window.DiceAudio.feltThud(0.45);
       }
@@ -1218,12 +1266,22 @@
       oppPeekWatchdog = null;
       if (stage) stage.setOpponentPeek(peek);
       if (peek > 0.02) {
-        // Watchdog: auto-close opponent peek tilt after 3s if release missed
+        // Watchdog: auto-close opponent peek tilt after 1.5s if release missed
         oppPeekWatchdog = setTimeout(() => {
           oppPeekWatchdog = null;
           if (stage) stage.setOpponentPeek(0);
-        }, 3000);
+        }, 1500);
+      } else {
+        setTimeout(() => {
+          if (stage && !oppPeekWatchdog) stage.setOpponentPeek(0);
+        }, 500);
       }
+    });
+
+    socket.on('voice-mute-state', (data) => {
+      if (!data || data.fromToken === state.token) return;
+      const micEl = $('opp-mic-status');
+      if (micEl) micEl.textContent = data.muted ? '🔇' : '🎙️';
     });
 
     socket.on('poke-cup', (data) => {
@@ -1697,8 +1755,33 @@
           return;
         }
       }
-      showInvitePosterNow();
+      triggerSmartShareFlow();
     };
+
+    if ($('btn-wx-guide-close')) {
+      $('btn-wx-guide-close').onclick = () => $('wx-share-guide').classList.add('hidden');
+    }
+    if ($('wx-share-guide')) {
+      $('wx-share-guide').onclick = (e) => {
+        if (e.target.id === 'wx-share-guide') $('wx-share-guide').classList.add('hidden');
+      };
+    }
+    if ($('btn-wx-guide-copy')) {
+      $('btn-wx-guide-copy').onclick = () => {
+        const roomCode = state.currentRoom ? state.currentRoom.code : '';
+        const url = roomCode ? `${window.location.origin}/dice?room=${roomCode}` : window.location.href;
+        const msg = `【来一局大话骰】房间暗号 ${roomCode || '6868'}，复制链接在微信打开点开即玩：${url}`;
+        copyText(msg).then((ok) => {
+          showToast(ok ? '已复制邀请链接，快去微信发给好友吧！' : url);
+        });
+      };
+    }
+    if ($('btn-wx-guide-poster')) {
+      $('btn-wx-guide-poster').onclick = () => {
+        $('wx-share-guide').classList.add('hidden');
+        showInvitePosterNow();
+      };
+    }
 
     $('btn-poster-open').onclick = () => openInvitePoster();
     $('btn-drawer-poster').onclick = () => {
