@@ -1997,17 +1997,17 @@ html, body {
   50% { height: 11px; opacity: 1; }
 }
 
-/* ====== 双人联机对手 3D 骰盅悬浮铭牌 & 叫点/戳一戳气泡 ====== */
+/* ====== 双人联机对手右上角迷你骰盅正下方悬浮铭牌 & 叫点气泡 ====== */
 .opp-cup-anchor {
   position: absolute;
-  left: 50%;
-  top: 22%;
-  transform: translate(-50%, -100%);
+  left: 81%;
+  top: 32%;
+  transform: translate(-50%, 6px);
   z-index: 14;
   display: flex;
-  flex-direction: column;
+  flex-direction: column-reverse;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   pointer-events: none;
   will-change: left, top;
 }
@@ -2015,14 +2015,14 @@ html, body {
 .opp-nameplate {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 12px;
+  gap: 5px;
+  padding: 3px 9px;
   border-radius: 999px;
-  background: rgba(6, 16, 40, 0.72);
+  background: rgba(6, 16, 40, 0.74);
   border: 1px solid rgba(240, 200, 117, 0.52);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: inset 0 1px 0 rgba(255, 248, 230, 0.18), 0 6px 18px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: inset 0 1px 0 rgba(255, 248, 230, 0.18), 0 6px 16px rgba(0, 0, 0, 0.36);
 }
 
 .opp-name-text {

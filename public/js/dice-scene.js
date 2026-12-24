@@ -757,6 +757,10 @@
       this._lastOppVis = false;
       this._raycaster = new THREE.Raycaster();
       this._ndcVec = new THREE.Vector2();
+      this._oppNdc = new THREE.Vector2(0.62, 0.42);
+      this._oppTablePlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.15);
+      this._oppAnchorPos = new THREE.Vector3(2.8, 0.15, -3.4);
+      this._oppAnchorDirty = true;
 
       this.renderer = new THREE.WebGLRenderer({
         antialias: true,
@@ -1008,7 +1012,8 @@
       pedRim.rotation.x = Math.PI / 2;
       pedRim.position.y = 0.06;
       this.oppPedestal.add(pedRim);
-      this.oppPedestal.position.set(2.05, 0, -2.10);
+      this.oppPedestal.position.set(2.8, 0.09, -3.4);
+      this.oppPedestal.scale.setScalar(0.72);
       this.oppPedestal.visible = false;
       this.scene.add(this.oppPedestal);
     }
@@ -1092,8 +1097,8 @@
 
       // Opponent's 5 dice tucked under upper-right mini cup, strictly hidden until dualReveal showdown
       this.oppDiceGroup = new THREE.Group();
-      this.oppDiceGroup.position.set(2.05, 0.06, -2.10);
-      this.oppDiceGroup.scale.setScalar(0.54);
+      this.oppDiceGroup.position.set(2.8, 0.15, -3.4);
+      this.oppDiceGroup.scale.setScalar(0.42);
       this.scene.add(this.oppDiceGroup);
       this.oppDiceNodes = [];
       for (let i = 0; i < 5; i++) {
@@ -1440,8 +1445,8 @@
           child.material = (child.geometry === pawnGeo) ? goldMat : navyMat;
         }
       });
-      this.oppCupPivot.position.set(2.05, 0.06, -2.10);
-      this.oppCupPivot.scale.setScalar(0.45);
+      this.oppCupPivot.position.set(2.8, 0.15, -3.4);
+      this.oppCupPivot.scale.setScalar(0.32);
       this.oppCupPivot.rotation.set(0, Math.PI + 0.36, 0);
       this.oppCupPivot.visible = false;
       this.scene.add(this.oppCupPivot);
@@ -1562,6 +1567,21 @@
       this.renderer.setSize(w, h, false);
       this.viewW = w;
       this.viewH = h;
+      this._oppAnchorDirty = true;
+    }
+
+    recomputeOpponentAnchor() {
+      this.camera.updateMatrixWorld();
+      this._raycaster.setFromCamera(this._oppNdc, this.camera);
+      const hit = this._raycaster.ray.intersectPlane(this._oppTablePlane, this._oppAnchorPos);
+      if (hit) {
+        this._oppAnchorPos.x = clamp(this._oppAnchorPos.x, 1.85, 6.8);
+        this._oppAnchorPos.y = 0.15;
+        this._oppAnchorPos.z = clamp(this._oppAnchorPos.z, -7.2, -1.65);
+      } else {
+        this._oppAnchorPos.set(2.8, 0.15, -3.4);
+      }
+      this._oppAnchorDirty = false;
     }
 
     update(dt) {
@@ -1661,37 +1681,41 @@
       this.cupShadow.position.set(sx * 0.7, 0.01, selfBaseZ + sz * 0.7 + selfRevealShiftZ * 0.72);
       this.cupShadow.material.opacity = clamp(1 - this.smoothPeek * 0.6 - this.smoothReveal * 0.34, 0.06, 1);
 
-      // Opponent mini cup (0.45x) tucked at upper-right table corner inside portrait viewport
+      // Opponent mini cup (0.32x) anchored by Raycaster unprojection of fixed top-right NDC (+0.62, +0.42) onto y=0.15
+      if (this._oppAnchorDirty && this.smoothPeek < 0.04 && this.smoothReveal < 0.04 && !isDualRev) {
+        this.recomputeOpponentAnchor();
+      }
       const showOpp = this.smoothDuel > 0.02;
       this.oppCupPivot.visible = showOpp;
       this.oppCupShadow.visible = showOpp;
       if (this.oppPedestal) this.oppPedestal.visible = showOpp;
-      const oppBaseX = clamp(1.90 + (aspect - 0.46) * 1.4, 1.90, 2.25);
-      const oppBaseZ = -2.10;
-      const oppScale = 0.45;
+      const oppBaseX = this._oppAnchorPos.x;
+      const oppBaseY = this._oppAnchorPos.y;
+      const oppBaseZ = this._oppAnchorPos.z;
+      const oppScale = 0.32;
       let oppLiftY = 0;
       if (showOpp) {
-        if (this.oppPedestal) this.oppPedestal.position.set(oppBaseX, 0, oppBaseZ);
-        this.oppDiceGroup.position.set(oppBaseX, 0.06, oppBaseZ);
+        if (this.oppPedestal) this.oppPedestal.position.set(oppBaseX, oppBaseY - 0.06, oppBaseZ);
+        this.oppDiceGroup.position.set(oppBaseX, oppBaseY, oppBaseZ);
         this.oppCupPivot.scale.setScalar(oppScale);
 
-        oppLiftY = this.smoothOppPeek * (isDualRev ? 2.45 : 0.42);
+        oppLiftY = this.smoothOppPeek * (isDualRev ? 2.15 : 0.32);
         const oppTiltX = isDualRev ? 0.18 * this.smoothDualReveal : (this.smoothOppPeek * 0.26);
-        const osx = this.oppShakeAmp > 0 ? Math.sin(this.time * 46 + 1.3) * this.oppShakeAmp * 0.20 : 0;
-        const osy = this.oppShakeAmp > 0 ? Math.abs(Math.cos(this.time * 39 + 0.7)) * this.oppShakeAmp * 0.11 : 0;
-        const osz = this.oppShakeAmp > 0 ? Math.cos(this.time * 41 + 0.4) * this.oppShakeAmp * 0.09 : 0;
-        const osrz = (this.oppShakeAmp > 0 ? Math.sin(this.time * 35) * this.oppShakeAmp * 0.12 : 0) +
-          (this.oppPokeAmp > 0 ? Math.sin(this.time * 44) * this.oppPokeAmp * 0.14 : 0);
-        const osrx = (this.oppShakeAmp > 0 ? Math.cos(this.time * 30) * this.oppShakeAmp * 0.06 : 0) +
-          (this.oppPokeAmp > 0 ? Math.cos(this.time * 38) * this.oppPokeAmp * 0.08 : 0);
-        const oppShiftZ = -this.smoothDualReveal * 1.05;
+        const osx = this.oppShakeAmp > 0 ? Math.sin(this.time * 46 + 1.3) * this.oppShakeAmp * 0.16 : 0;
+        const osy = this.oppShakeAmp > 0 ? Math.abs(Math.cos(this.time * 39 + 0.7)) * this.oppShakeAmp * 0.09 : 0;
+        const osz = this.oppShakeAmp > 0 ? Math.cos(this.time * 41 + 0.4) * this.oppShakeAmp * 0.08 : 0;
+        const osrz = (this.oppShakeAmp > 0 ? Math.sin(this.time * 35) * this.oppShakeAmp * 0.10 : 0) +
+          (this.oppPokeAmp > 0 ? Math.sin(this.time * 44) * this.oppPokeAmp * 0.12 : 0);
+        const osrx = (this.oppShakeAmp > 0 ? Math.cos(this.time * 30) * this.oppShakeAmp * 0.05 : 0) +
+          (this.oppPokeAmp > 0 ? Math.cos(this.time * 38) * this.oppPokeAmp * 0.07 : 0);
+        const oppShiftZ = -this.smoothDualReveal * 0.85;
 
-        this.oppCupPivot.position.set(oppBaseX + osx, 0.06 + oppLiftY + osy, oppBaseZ + osz + oppShiftZ);
+        this.oppCupPivot.position.set(oppBaseX + osx, oppBaseY + oppLiftY + osy, oppBaseZ + osz + oppShiftZ);
         this.oppCupPivot.rotation.set(oppTiltX + osrx, Math.PI + 0.36, osrz);
 
         const oShScale = oppScale * (1 + this.smoothOppPeek * 0.22 + this.smoothDualReveal * 0.24);
         this.oppCupShadow.scale.set(oShScale, oShScale, 1);
-        this.oppCupShadow.position.set(oppBaseX + osx * 0.7, 0.065, oppBaseZ + osz * 0.7 + oppShiftZ * 0.72);
+        this.oppCupShadow.position.set(oppBaseX + osx * 0.7, oppBaseY + 0.005, oppBaseZ + osz * 0.7 + oppShiftZ * 0.72);
         this.oppCupShadow.material.opacity = clamp(1 - this.smoothOppPeek * 0.45 - this.smoothDualReveal * 0.4, 0.06, 1);
       }
 
@@ -1777,10 +1801,11 @@
 
       if (this.onOppPosUpdate && this.viewW && this.viewH) {
         if (showOpp && !isDualRev) {
-          this._oppVec.set(oppBaseX, 0.06 + (CUP_H + 1.4) * oppScale + oppLiftY * 0.35, oppBaseZ);
+          // Anchor compact nameplate right beneath the upper-right mini cup
+          this._oppVec.set(oppBaseX, oppBaseY, oppBaseZ + 0.62);
           this._oppVec.project(this.camera);
-          const ox = clamp((this._oppVec.x * 0.5 + 0.5) * this.viewW, 74, this.viewW - 64);
-          const oy = clamp((-this._oppVec.y * 0.5 + 0.5) * this.viewH, 86, this.viewH * 0.46);
+          const ox = clamp((this._oppVec.x * 0.5 + 0.5) * this.viewW, 74, this.viewW - 56);
+          const oy = clamp((-this._oppVec.y * 0.5 + 0.5) * this.viewH, 100, this.viewH * 0.48);
           if (!this._lastOppVis || Math.abs(ox - this._lastOppX) > 0.35 || Math.abs(oy - this._lastOppY) > 0.35) {
             this._lastOppVis = true;
             this._lastOppX = ox;
