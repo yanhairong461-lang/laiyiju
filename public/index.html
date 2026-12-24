@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>聚乐桌游屋 · Noir Lounge 多人联机合集</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div class="ambient-bg">
+    <div class="orb orb-gold"></div>
+    <div class="orb orb-emerald"></div>
+    <div class="orb orb-indigo"></div>
+  </div>
+
+  <div id="reconnect-banner" class="reconnect-banner hidden">
+    ⚠️ 与服务器断开连接，正在自动尝试重连...
+  </div>
+
+  <!-- 1. 主大厅视图（三栏 App 切换：游戏 / 房间大厅 / 我的） -->
+  <div id="view-lobby" class="view-screen lobby-screen">
+    <header class="lounge-header">
+      <div class="brand">
+        <div class="brand-emblem">🎲</div>
+        <div>
+          <h1>聚乐桌游屋</h1>
+          <span class="brand-sub">NOIR LOUNGE · 多人实时桌游厅</span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <span id="conn-status" class="conn-dot offline" title="联机状态"></span>
+        <button id="btn-announce-open" class="glass-pill-btn">
+          公告 <span class="red-dot" id="announce-dot"></span>
+        </button>
+        <button id="btn-feedback-open" class="glass-pill-btn">建议</button>
+      </div>
+    </header>
+
+    <main class="lounge-main">
+      <!-- Tab 1: 游戏库 -->
+      <section id="tab-games" class="tab-panel">
+        <div class="cat-scroll" id="category-bar"></div>
+        <div id="hero-slot"></div>
+        <div class="sec-bar">
+          <h2>精选桌游卡带</h2>
+          <span class="sec-sub">点击封面立即建房</span>
+        </div>
+        <div id="games-grid" class="art-games-grid"></div>
+      </section>
+
+      <!-- Tab 2: 房间大厅 -->
+      <section id="tab-rooms" class="tab-panel hidden">
+        <div class="glass-card join-card">
+          <div class="join-card-head">
+            <h3>🔑 凭房间号极速进房</h3>
+            <span class="muted">输入好友分享的 4 位房间号</span>
+          </div>
+          <div class="join-bar">
+            <input id="join-code-input" type="text" maxlength="4" placeholder="如 AB12" />
+            <button id="btn-join-code" class="btn-gold">进入房间</button>
+          </div>
+        </div>
+
+        <div class="sec-bar">
+          <h2>正在招人的牌桌</h2>
+          <button id="btn-refresh-rooms" class="btn-glass-xs">🔄 刷新</button>
+        </div>
+        <div id="rooms-list" class="rooms-list"></div>
+      </section>
+
+      <!-- Tab 3: 我的 -->
+      <section id="tab-me" class="tab-panel hidden">
+        <div class="glass-card profile-hero-card">
+          <div class="profile-hero-top">
+            <div class="big-avatar-ring" id="me-big-avatar">😎</div>
+            <div class="profile-hero-info">
+              <div class="profile-name-row">
+                <input id="profile-name-input" type="text" maxlength="16" placeholder="输入你的昵称" />
+                <span class="edit-tag">点击改名</span>
+              </div>
+              <div class="muted">浏览器已开启持久化身份 Token · 断线自动回座</div>
+            </div>
+          </div>
+
+          <div class="avatar-picker-title">选择你的沙龙头像</div>
+          <div id="avatar-picker-grid" class="avatar-picker-grid"></div>
+        </div>
+
+        <div class="stats-bento">
+          <div class="glass-card stat-tile">
+            <div class="stat-num" id="stat-played">0</div>
+            <div class="stat-label">本地累计对局</div>
+          </div>
+          <div class="glass-card stat-tile">
+            <div class="stat-num stat-gold" id="stat-wins">0</div>
+            <div class="stat-label">本机获胜场次</div>
+          </div>
+        </div>
+
+        <div class="glass-card pref-card">
+          <div class="pref-row">
+            <div>
+              <b>🔊 桌面拟真音效</b>
+              <div class="muted">摇骰脆响、出牌、筹码碰撞合成音效</div>
+            </div>
+            <button id="btn-me-sound" class="btn-glass-sm">已开启</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 底部悬浮液态玻璃胶囊导航 -->
+    <nav class="floating-nav" aria-label="主导航">
+      <button class="nav-item active" data-tab="games">
+        <span class="nav-ic">🎮</span>
+        <span class="nav-tx">游戏</span>
+      </button>
+      <button class="nav-item" data-tab="rooms">
+        <span class="nav-ic">🏠</span>
+        <span class="nav-tx">房间大厅</span>
+        <span id="nav-rooms-badge" class="nav-badge hidden">0</span>
+      </button>
+      <button class="nav-item" data-tab="me">
+        <span class="nav-ic">👤</span>
+        <span class="nav-tx">我的</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- 2. 房间等待区视图 -->
+  <div id="view-waiting" class="view-screen waiting-screen hidden">
+    <div class="glass-card waiting-card">
+      <div class="waiting-top">
+        <div>
+          <h2 id="wait-game-title">桌游房间</h2>
+          <div id="wait-count-hint" class="muted">等待玩家加入...</div>
+        </div>
+        <div class="code-box">
+          <span class="code-label">房间号</span>
+          <strong id="wait-room-code">----</strong>
+          <button id="btn-copy-invite" class="btn-gold-sm">📋 复制邀请链接</button>
+        </div>
+      </div>
+
+      <div id="wait-seats" class="seats-list"></div>
+
+      <div class="waiting-footer">
+        <div class="wait-left-btns">
+          <button id="btn-wait-leave" class="btn-glass">🚪 退出</button>
+          <button id="btn-wait-chat" class="btn-glass">💬 聊天</button>
+        </div>
+        <div class="wait-right-btns">
+          <span id="wait-guest-tip" class="muted hidden">⏳ 等待房主开始游戏...</span>
+          <button id="btn-add-bot" class="btn-glass-gold">🤖 添加 AI</button>
+          <button id="btn-start-game" class="btn-gold">🚀 开始对局</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. 全屏对局桌台视图 -->
+  <div id="view-game" class="view-screen game-screen hidden">
+    <header class="game-hud">
+      <div class="hud-left">
+        <span id="hud-game-title" class="hud-title">桌游对局</span>
+        <button id="btn-hud-invite" class="hud-code-btn" title="点击复制邀请链接">
+          <span id="hud-room-code">#----</span> 📋
+        </button>
+      </div>
+      <div class="hud-right">
+        <button id="btn-rules-open" class="hud-btn">📖 规则</button>
+        <button id="btn-chat-toggle" class="hud-btn">
+          💬 聊天 <span id="chat-unread-badge" class="badge hidden">0</span>
+        </button>
+        <button id="btn-sound-toggle" class="hud-btn" title="开关音效">🔊</button>
+        <button id="btn-hud-leave" class="hud-btn hud-btn-exit">退出</button>
+      </div>
+    </header>
+
+    <div id="game-stage" class="game-stage"></div>
+  </div>
+
+  <!-- 折叠式液态玻璃聊天抽屉 -->
+  <aside id="chat-drawer" class="chat-drawer hidden">
+    <div class="chat-head">
+      <strong>💬 房间聊天室</strong>
+      <button id="btn-chat-close" class="btn-glass-xs">✕</button>
+    </div>
+    <div id="chat-messages" class="chat-messages"></div>
+    <div id="chat-quick-bar" class="chat-quick-bar"></div>
+    <div class="chat-input-row">
+      <input id="chat-input" type="text" maxlength="120" placeholder="发条消息聊聊..." />
+      <button id="btn-chat-send" class="btn-gold-sm">发送</button>
+    </div>
+  </aside>
+
+  <!-- 规则弹窗 -->
+  <div id="rules-modal" class="modal-backdrop hidden">
+    <div class="glass-card modal-card">
+      <div class="modal-head">
+        <h3>📖 玩法说明</h3>
+        <button id="btn-rules-close" class="btn-glass-xs">✕</button>
+      </div>
+      <div id="rules-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- 公告弹窗 -->
+  <div id="announce-modal" class="modal-backdrop hidden">
+    <div class="glass-card modal-card">
+      <div class="modal-head">
+        <h3>✨ Noir Lounge v2.0 更新公告</h3>
+        <button id="btn-announce-close" class="btn-glass-xs">✕</button>
+      </div>
+      <div class="modal-body">
+        <ul>
+          <li><b>🎲 新卡带上线：《大话骰 · 摇骰吹牛》</b>支持 2~6 人实时连线与智能概率 AI，内含拟真骰盅摇晃、偷看手牌、1点百搭与破斋规则！</li>
+          <li><b>🥂 黑金沙龙 · 液态玻璃全新视觉</b>：升级悬浮磨砂三栏导航、今晚主打 Hero 推荐与定制艺术封面，手机单手更顺滑。</li>
+          <li><b>🛡️ 断线保护</b>：手机切后台断网自动重连回座，超过 12 秒由 AI 临时托管不卡房。</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- 建议反馈弹窗 -->
+  <div id="feedback-modal" class="modal-backdrop hidden">
+    <div class="glass-card modal-card">
+      <div class="modal-head">
+        <h3>💡 下一个想玩什么桌游？</h3>
+        <button id="btn-feedback-close" class="btn-glass-xs">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted" style="margin-bottom:12px;">当前平台采用插件化卡带架构，后续可快速接入：</p>
+        <ul>
+          <li>🕵️ <b>谁是卧底 / 截码战</b>（文字推理派对）</li>
+          <li>🎨 <b>传画猜词</b>（手机触屏涂鸦接龙）</li>
+          <li>⚔️ <b>阿瓦隆 / 狼人杀</b>（多人身份推理）</li>
+          <li>🌫️ <b>迷雾庄园非对称桌游</b>（1v4 策略对抗）</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- 胜利结算弹窗 -->
+  <div id="victory-modal" class="modal-backdrop hidden">
+    <div class="glass-card modal-card victory-card">
+      <div class="victory-trophy">🏆</div>
+      <h2 id="victory-title">游戏结束</h2>
+      <p id="victory-sub" class="muted"></p>
+      <div id="victory-host-actions" class="victory-actions">
+        <button id="btn-rematch" class="btn-gold">🔄 再来一局</button>
+        <button id="btn-back-room" class="btn-glass">🏠 返回房间选人</button>
+      </div>
+      <div id="victory-guest-tip" class="muted hidden">⏳ 等待房主开启下一局或返回房间...</div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/games/liarsdice-ui.js"></script>
+  <script src="js/games/uno-ui.js"></script>
+  <script src="js/games/splendor-ui.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

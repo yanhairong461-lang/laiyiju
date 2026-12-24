@@ -1,0 +1,1938 @@
+(function () {
+  // Enlarged collector proportions: 5 oversized dice (0.96) & bone-china cup
+  const DIE_SIZE = 0.96;
+  const DIE_HALF = DIE_SIZE / 2;
+  const CUP_W = 3.36;
+  const CUP_H = 2.90;
+  const CUP_D = 3.36;
+
+  // Inner safe cavity constraint: closedPos radius strictly inside cup wall - die diagonal half - margin
+  const CLOSED_MAX_R = 0.40;
+  const OPEN_MAX_R = 1.15;
+
+  const PIP_MAP = {
+    1: [[0.5, 0.5]],
+    2: [[0.27, 0.27], [0.73, 0.73]],
+    3: [[0.27, 0.27], [0.5, 0.5], [0.73, 0.73]],
+    4: [[0.27, 0.27], [0.73, 0.27], [0.27, 0.73], [0.73, 0.73]],
+    5: [[0.27, 0.27], [0.73, 0.27], [0.5, 0.5], [0.27, 0.73], [0.73, 0.73]],
+    6: [[0.27, 0.22], [0.73, 0.22], [0.27, 0.5], [0.73, 0.5], [0.27, 0.78], [0.73, 0.78]]
+  };
+
+  // BoxGeometry material order: 0:+X(3), 1:-X(4), 2:+Y(1), 3:-Y(6), 4:+Z(2), 5:-Z(5)
+  const FACE_ROTATIONS = {
+    1: [0, 0],
+    6: [Math.PI, 0],
+    2: [-Math.PI / 2, 0],
+    5: [Math.PI / 2, 0],
+    3: [0, Math.PI / 2],
+    4: [0, -Math.PI / 2]
+  };
+
+  function clamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  // Hardware-backed CSPRNG helpers (zero modulo bias)
+  function cryptoRandomFloat() {
+    if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+      const buf = new Uint32Array(1);
+      window.crypto.getRandomValues(buf);
+      return buf[0] / 4294967296;
+    }
+    return Math.random();
+  }
+
+  function cryptoRollDie() {
+    if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+      const buf = new Uint8Array(1);
+      while (true) {
+        window.crypto.getRandomValues(buf);
+        if (buf[0] < 252) return (buf[0] % 6) + 1;
+      }
+    }
+    return 1 + Math.floor(Math.random() * 6);
+  }
+
+  function cryptoRollHand(count) {
+    const n = Math.max(1, count || 5);
+    const out = [];
+    for (let i = 0; i < n; i++) out.push(cryptoRollDie());
+    return out;
+  }
+
+  // 16-round organic CSPRNG scatter with full 360° yaw & dual closed/open safe cavity coordinates
+  function computeDiceLayout(count) {
+    const n = Math.max(1, count || 5);
+    const minDist = DIE_SIZE * 1.19; // ~1.14 keeps crisp zero-overlap spacing
+
+    const baseAngle = cryptoRandomFloat() * Math.PI * 2;
+    const useCenterSeed = n === 5 && cryptoRandomFloat() < 0.42;
+    const centerIdx = useCenterSeed ? Math.floor(cryptoRandomFloat() * n) : -1;
+    const ringCount = useCenterSeed ? n - 1 : n;
+    let ringPos = 0;
+
+    const nodes = [];
+    for (let i = 0; i < n; i++) {
+      let x, z;
+      if (i === centerIdx) {
+        const cr = cryptoRandomFloat() * 0.28;
+        const ca = cryptoRandomFloat() * Math.PI * 2;
+        x = Math.cos(ca) * cr;
+        z = Math.sin(ca) * cr;
+      } else {
+        const slotAngle = baseAngle + (ringPos / ringCount) * Math.PI * 2 + (cryptoRandomFloat() - 0.5) * 0.92;
+        ringPos += 1;
+        const r = 0.52 + cryptoRandomFloat() * 0.62;
+        x = Math.cos(slotAngle) * r + (cryptoRandomFloat() - 0.5) * 0.22;
+        z = Math.sin(slotAngle) * r + (cryptoRandomFloat() - 0.5) * 0.22;
+      }
+      nodes.push({
+        x,
+        z,
+        yaw: cryptoRandomFloat() * Math.PI * 2
+      });
+    }
+
+    for (let iter = 0; iter < 16; iter++) {
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 1; j < n; j++) {
+          let dx = nodes[j].x - nodes[i].x;
+          let dz = nodes[j].z - nodes[i].z;
+          let d = Math.hypot(dx, dz);
+          if (d < 0.0001) {
+            const ang = cryptoRandomFloat() * Math.PI * 2;
+            dx = Math.cos(ang);
+            dz = Math.sin(ang);
+            d = 1;
+          }
+          if (d < minDist) {
+            const push = (minDist - d) * 0.56;
+            const nx = dx / d;
+            const nz = dz / d;
+            nodes[i].x -= nx * push;
+            nodes[i].z -= nz * push;
+            nodes[j].x += nx * push;
+            nodes[j].z += nz * push;
+          }
+        }
+      }
+      for (let i = 0; i < n; i++) {
+        const dist = Math.hypot(nodes[i].x, nodes[i].z);
+        if (dist > OPEN_MAX_R) {
+          const s = OPEN_MAX_R / dist;
+          nodes[i].x *= s;
+          nodes[i].z *= s;
+        }
+      }
+    }
+
+    const meanX = nodes.reduce((s, p) => s + p.x, 0) / n;
+    const meanZ = nodes.reduce((s, p) => s + p.z, 0) / n;
+    // Small asymmetric cluster offset (within safe bounds) so formation center varies naturally
+    const shiftA = cryptoRandomFloat() * Math.PI * 2;
+    const shiftR = cryptoRandomFloat() * 0.14;
+    const shiftX = Math.cos(shiftA) * shiftR;
+    const shiftZ = Math.sin(shiftA) * shiftR;
+
+    for (let i = 0; i < n; i++) {
+      let ox = nodes[i].x - meanX + shiftX;
+      let oz = nodes[i].z - meanZ + shiftZ;
+      const oDist = Math.hypot(ox, oz);
+      if (oDist > OPEN_MAX_R) {
+        const s = OPEN_MAX_R / oDist;
+        ox *= s;
+        oz *= s;
+      }
+      const cScale = oDist > 0.001 ? Math.min(1, CLOSED_MAX_R / oDist) : 0;
+      nodes[i].x = ox;
+      nodes[i].z = oz;
+      nodes[i].openX = ox;
+      nodes[i].openZ = oz;
+      nodes[i].closedX = ox * cScale;
+      nodes[i].closedZ = oz * cScale;
+    }
+
+    return nodes;
+  }
+
+  function roundRectPath(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function createRoundedBoxGeometry(width, height, depth, radius, segments) {
+    const THREE = window.THREE;
+    const segs = Math.max(2, segments || 8);
+    const geom = new THREE.BoxGeometry(width, height, depth, segs, segs, segs);
+    const pos = geom.attributes.position;
+    const hw = width / 2;
+    const hh = height / 2;
+    const hd = depth / 2;
+    const r = Math.min(radius, hw, hh, hd);
+    const ix = hw - r;
+    const iy = hh - r;
+    const iz = hd - r;
+    const v = new THREE.Vector3();
+    const clamped = new THREE.Vector3();
+
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i);
+      clamped.set(
+        clamp(v.x, -ix, ix),
+        clamp(v.y, -iy, iy),
+        clamp(v.z, -iz, iz)
+      );
+      v.sub(clamped);
+      const len = v.length();
+      if (len > 0.0001) {
+        v.multiplyScalar(r / len).add(clamped);
+        pos.setXYZ(i, v.x, v.y, v.z);
+      }
+    }
+    geom.computeVertexNormals();
+    return geom;
+  }
+
+  function makeRoundedTriangleShape(points, cornerRadius) {
+    const THREE = window.THREE;
+    const shape = new THREE.Shape();
+    const n = points.length;
+
+    for (let i = 0; i < n; i++) {
+      const prev = points[(i - 1 + n) % n];
+      const curr = points[i];
+      const next = points[(i + 1) % n];
+
+      const v1x = prev[0] - curr[0];
+      const v1y = prev[1] - curr[1];
+      const len1 = Math.hypot(v1x, v1y);
+      const u1x = v1x / len1;
+      const u1y = v1y / len1;
+
+      const v2x = next[0] - curr[0];
+      const v2y = next[1] - curr[1];
+      const len2 = Math.hypot(v2x, v2y);
+      const u2x = v2x / len2;
+      const u2y = v2y / len2;
+
+      const r = Math.min(cornerRadius, len1 * 0.36, len2 * 0.36);
+      const sx = curr[0] + u1x * r;
+      const sy = curr[1] + u1y * r;
+      const ex = curr[0] + u2x * r;
+      const ey = curr[1] + u2y * r;
+
+      if (i === 0) shape.moveTo(sx, sy);
+      else shape.lineTo(sx, sy);
+      shape.quadraticCurveTo(curr[0], curr[1], ex, ey);
+    }
+    shape.closePath();
+    return shape;
+  }
+
+  function makeStudioBackdropTexture() {
+    const THREE = window.THREE;
+    const size = 512;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d');
+
+    ctx.fillStyle = '#030c24';
+    ctx.fillRect(0, 0, size, size);
+
+    const grad = ctx.createRadialGradient(
+      size * 0.5, size * 0.44, size * 0.04,
+      size * 0.5, size * 0.48, size * 0.60
+    );
+    grad.addColorStop(0, '#123f9c');
+    grad.addColorStop(0.46, '#08205c');
+    grad.addColorStop(1, '#030c24');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  // Fast per-pixel ImageData velvet generator (60x faster than fillRect loops)
+  function makeVelvetTextures() {
+    const THREE = window.THREE;
+    const size = 512;
+    const cColor = document.createElement('canvas');
+    cColor.width = size;
+    cColor.height = size;
+    const ctx = cColor.getContext('2d');
+    const colImg = ctx.createImageData(size, size);
+    const colData = colImg.data;
+
+    const cBump = document.createElement('canvas');
+    cBump.width = size;
+    cBump.height = size;
+    const bCtx = cBump.getContext('2d');
+    const bmpImg = bCtx.createImageData(size, size);
+    const bmpData = bmpImg.data;
+
+    // Fast deterministic Xorshift32 PRNG
+    let seed = 0x5f3759df;
+    let p = 0;
+    for (let y = 0; y < size; y++) {
+      // Subtle low-frequency horizontal luster drift
+      const luster = Math.sin((y / size) * Math.PI * 2) * 3.5;
+      for (let x = 0; x < size; x++) {
+        seed ^= seed << 13;
+        seed ^= seed >>> 17;
+        seed ^= seed << 5;
+        const n = (seed >>> 0) / 4294967296;
+
+        // Diagonal twill weave + brushed micro-nap variation
+        const twill = ((x + y) & 7);
+        const twillMod = twill < 2 ? 7.5 : (twill === 4 || twill === 5 ? -6.0 : 0);
+        const nap = Math.sin((x * 0.23 - y * 0.11)) * 2.4;
+        const grain = (n - 0.5) * 24.0;
+        const delta = twillMod + nap + grain + luster;
+
+        let r = 12 + delta * 0.42;
+        let g = 47 + delta * 0.68;
+        let b = 122 + delta * 1.12;
+        colData[p] = r < 0 ? 0 : r > 255 ? 255 : r | 0;
+        colData[p + 1] = g < 0 ? 0 : g > 255 ? 255 : g | 0;
+        colData[p + 2] = b < 0 ? 0 : b > 255 ? 255 : b | 0;
+        colData[p + 3] = 255;
+
+        let bv = 128 + twillMod * 3.8 + grain * 3.4;
+        bv = bv < 12 ? 12 : bv > 246 ? 246 : bv | 0;
+        bmpData[p] = bv;
+        bmpData[p + 1] = bv;
+        bmpData[p + 2] = bv;
+        bmpData[p + 3] = 255;
+        p += 4;
+      }
+    }
+
+    ctx.putImageData(colImg, 0, 0);
+    bCtx.putImageData(bmpImg, 0, 0);
+
+    const setup = (canvas, isSRGB) => {
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(6, 6);
+      tex.anisotropy = 8;
+      if (isSRGB) tex.encoding = THREE.sRGBEncoding;
+      return tex;
+    };
+
+    return {
+      map: setup(cColor, true),
+      bumpMap: setup(cBump, false)
+    };
+  }
+
+  // Smooth royal-cobalt center (#0f3894) -> deep dark navy edges (#030d28) vignette
+  function makeTableVignetteTexture() {
+    const THREE = window.THREE;
+    const size = 512;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(size / 2, size / 2, size * 0.06, size / 2, size / 2, size * 0.5);
+    g.addColorStop(0.0, 'rgba(3, 10, 32, 0.0)');
+    g.addColorStop(0.28, 'rgba(3, 10, 32, 0.14)');
+    g.addColorStop(0.60, 'rgba(3, 10, 32, 0.58)');
+    g.addColorStop(1.0, 'rgba(3, 10, 32, 0.90)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  function makeBrushedMetalBump() {
+    const THREE = window.THREE;
+    const w = 256;
+    const h = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#808080';
+    ctx.fillRect(0, 0, w, h);
+    for (let y = 0; y < h; y++) {
+      const v = 112 + Math.floor(Math.random() * 32);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(0, y, w, 1);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(3, 3);
+    return tex;
+  }
+
+  // Front champagne-gold metallic plaque engraved with「来一局」
+  function makePlaqueTexture() {
+    const THREE = window.THREE;
+    const w = 512;
+    const h = 192;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+
+    const grad = ctx.createLinearGradient(0, 0, w, h);
+    grad.addColorStop(0, '#d9ab4e');
+    grad.addColorStop(0.35, '#f3d282');
+    grad.addColorStop(0.65, '#e6be68');
+    grad.addColorStop(1, '#c49338');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle horizontal brushed sheen lines
+    for (let y = 0; y < h; y += 2) {
+      const alpha = Math.random() * 0.08;
+      ctx.fillStyle = Math.random() > 0.5 ? `rgba(255,248,220,${alpha})` : `rgba(80,50,10,${alpha})`;
+      ctx.fillRect(0, y, w, 1);
+    }
+
+    // Fine inset engraved border + delicate inner champagne-gold bevel highlight
+    ctx.strokeStyle = 'rgba(72, 46, 12, 0.55)';
+    ctx.lineWidth = 6;
+    roundRectPath(ctx, 14, 14, w - 28, h - 28, 22);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 244, 206, 0.62)';
+    ctx.lineWidth = 2.5;
+    roundRectPath(ctx, 24, 24, w - 48, h - 48, 16);
+    ctx.stroke();
+
+    // Engraved corner rivets
+    [[34, h / 2], [w - 34, h / 2]].forEach(([rx, ry]) => {
+      ctx.fillStyle = 'rgba(92, 60, 14, 0.72)';
+      ctx.beginPath();
+      ctx.arc(rx, ry, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 244, 204, 0.55)';
+      ctx.beginPath();
+      ctx.arc(rx - 2, ry - 2, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // Crisp engraved「来一局」lettering (no extra English or subtitle)
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 88px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", serif';
+    // Subtle lower-right bevel highlight
+    ctx.fillStyle = 'rgba(255, 246, 214, 0.55)';
+    ctx.fillText('来一局', w / 2 + 2, h / 2 + 3);
+    // Deep dark-bronze engraved ink
+    ctx.fillStyle = '#3b2408';
+    ctx.fillText('来一局', w / 2, h / 2);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.encoding = THREE.sRGBEncoding;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  function makeGoldDustTexture() {
+    const THREE = window.THREE;
+    const size = 64;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(size / 2, size / 2, 1, size / 2, size / 2, size / 2);
+    g.addColorStop(0, 'rgba(255, 238, 192, 1)');
+    g.addColorStop(0.35, 'rgba(240, 200, 117, 0.45)');
+    g.addColorStop(1, 'rgba(240, 200, 117, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(c);
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  function makeWalnutTexture() {
+    const THREE = window.THREE;
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#3a2114';
+    ctx.fillRect(0, 0, 512, 256);
+
+    for (let y = 0; y < 256; y += 2) {
+      const band = Math.sin(y * 0.13) * 18 + Math.sin(y * 0.29) * 10 + Math.cos(y * 0.05) * 9;
+      const r = clamp(76 + band, 34, 122);
+      const g = clamp(42 + band * 0.55, 16, 70);
+      const b = clamp(24 + band * 0.34, 8, 40);
+      ctx.fillStyle = `rgb(${r | 0},${g | 0},${b | 0})`;
+      ctx.fillRect(0, y, 512, 2);
+    }
+
+    ctx.lineWidth = 2;
+    for (let k = 0; k < 24; k++) {
+      const baseY = (k / 24) * 256;
+      ctx.strokeStyle = k % 3 === 0 ? 'rgba(150, 92, 52, 0.26)' : 'rgba(28, 12, 5, 0.4)';
+      ctx.beginPath();
+      for (let x = 0; x <= 512; x += 16) {
+        const y = baseY + Math.sin(x * 0.018 + k * 1.1) * 7;
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(6, 1);
+    tex.anisotropy = 4;
+    tex.encoding = THREE.sRGBEncoding;
+    return tex;
+  }
+
+  function makeDieFaceTextures(face) {
+    const THREE = window.THREE;
+    const size = 512;
+    const cColor = document.createElement('canvas');
+    cColor.width = size;
+    cColor.height = size;
+    const g = cColor.getContext('2d');
+
+    const cBump = document.createElement('canvas');
+    cBump.width = size;
+    cBump.height = size;
+    const b = cBump.getContext('2d');
+
+    // Warm cream ivory bone-china (#f2e6d0) with subtle rounded-edge bevel highlight
+    const baseGrad = g.createRadialGradient(size * 0.42, size * 0.38, size * 0.08, size * 0.5, size * 0.5, size * 0.76);
+    baseGrad.addColorStop(0, '#f8f0e2');
+    baseGrad.addColorStop(0.68, '#f2e6d0');
+    baseGrad.addColorStop(1, '#dfd0b4');
+    g.fillStyle = baseGrad;
+    g.fillRect(0, 0, size, size);
+
+    g.strokeStyle = 'rgba(255, 251, 242, 0.42)';
+    g.lineWidth = 10;
+    roundRectPath(g, 18, 18, size - 36, size - 36, 54);
+    g.stroke();
+
+    g.strokeStyle = 'rgba(84, 62, 38, 0.14)';
+    g.lineWidth = 6;
+    roundRectPath(g, 6, 6, size - 12, size - 12, 60);
+    g.stroke();
+
+    b.fillStyle = '#d4d4d4';
+    b.fillRect(0, 0, size, size);
+
+    const isOne = face === 1;
+    const r = isOne ? size * 0.175 : size * 0.104;
+    const pips = PIP_MAP[face] || PIP_MAP[1];
+
+    pips.forEach(([px, py]) => {
+      const cx = px * size;
+      const cy = py * size;
+
+      // Soft concave rim bevel shadow
+      const rim = g.createRadialGradient(cx, cy, r * 0.85, cx, cy, r * 1.24);
+      rim.addColorStop(0, 'rgba(55, 42, 30, 0.28)');
+      rim.addColorStop(1, 'rgba(55, 42, 30, 0)');
+      g.fillStyle = rim;
+      g.beginPath();
+      g.arc(cx, cy, r * 1.24, 0, Math.PI * 2);
+      g.fill();
+
+      // Rich enamel concave dimple (#d9431a for 1, #0b1a36 for 2-6)
+      const pg = g.createRadialGradient(cx + r * 0.16, cy + r * 0.18, r * 0.08, cx, cy, r);
+      if (isOne) {
+        pg.addColorStop(0, '#e8562a');
+        pg.addColorStop(0.52, '#d9431a');
+        pg.addColorStop(1, '#8a2206');
+      } else {
+        pg.addColorStop(0, '#163162');
+        pg.addColorStop(0.52, '#0b1a36');
+        pg.addColorStop(1, '#040a18');
+      }
+      g.fillStyle = pg;
+      g.beginPath();
+      g.arc(cx, cy, r, 0, Math.PI * 2);
+      g.fill();
+
+      g.strokeStyle = 'rgba(0, 0, 0, 0.32)';
+      g.lineWidth = 4;
+      g.beginPath();
+      g.arc(cx, cy, r * 0.94, Math.PI * 0.95, Math.PI * 1.65);
+      g.stroke();
+
+      g.strokeStyle = isOne ? 'rgba(255, 224, 204, 0.52)' : 'rgba(135, 178, 245, 0.40)';
+      g.lineWidth = 4.2;
+      g.beginPath();
+      g.arc(cx, cy, r * 0.86, Math.PI * 0.1, Math.PI * 0.62);
+      g.stroke();
+
+      // Tiny crisp glazed enamel catchlight dot on lower-right inner slope
+      g.fillStyle = isOne ? 'rgba(255, 245, 232, 0.48)' : 'rgba(180, 212, 255, 0.34)';
+      g.beginPath();
+      g.arc(cx + r * 0.34, cy + r * 0.36, Math.max(3.5, r * 0.13), 0, Math.PI * 2);
+      g.fill();
+
+      const bg = b.createRadialGradient(cx, cy, r * 0.12, cx, cy, r * 1.08);
+      bg.addColorStop(0, '#080808');
+      bg.addColorStop(0.68, '#282828');
+      bg.addColorStop(0.92, '#b0b0b0');
+      bg.addColorStop(1, '#d4d4d4');
+      b.fillStyle = bg;
+      b.beginPath();
+      b.arc(cx, cy, r * 1.08, 0, Math.PI * 2);
+      b.fill();
+    });
+
+    const map = new THREE.CanvasTexture(cColor);
+    map.encoding = THREE.sRGBEncoding;
+    map.anisotropy = 4;
+
+    const bumpMap = new THREE.CanvasTexture(cBump);
+    bumpMap.anisotropy = 4;
+    return { map, bumpMap };
+  }
+
+  function makeCardTexture(isHeart) {
+    const THREE = window.THREE;
+    const w = 512;
+    const h = 768;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+
+    // Warm cream ivory porcelain card with directional shading (bright upper-left, softly shaded inner-bottom)
+    const grad = ctx.createLinearGradient(
+      isHeart ? w * 0.92 : w * 0.08, h * 0.05,
+      isHeart ? w * 0.12 : w * 0.88, h * 0.95
+    );
+    grad.addColorStop(0, '#faf3e6');
+    grad.addColorStop(0.52, '#f2e6d0');
+    grad.addColorStop(1, '#d8c9b0');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle soft shadow pool in the lower-inner corner behind the pawn
+    const innerShade = ctx.createRadialGradient(
+      isHeart ? w * 0.18 : w * 0.82, h * 0.78, w * 0.06,
+      isHeart ? w * 0.18 : w * 0.82, h * 0.78, w * 0.72
+    );
+    innerShade.addColorStop(0, 'rgba(24, 30, 48, 0.24)');
+    innerShade.addColorStop(1, 'rgba(24, 30, 48, 0)');
+    ctx.fillStyle = innerShade;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = '#e6be68';
+    ctx.lineWidth = 18;
+    roundRectPath(ctx, 20, 20, w - 40, h - 40, 34);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(230, 190, 104, 0.55)';
+    ctx.lineWidth = 4;
+    roundRectPath(ctx, 42, 42, w - 84, h - 84, 22);
+    ctx.stroke();
+
+    // Outer upper-corner debossed suit emblem matching reference (left card upper-left ♠, right card upper-right ♥)
+    const sx = isHeart ? w * 0.73 : w * 0.27;
+    const sy = h * 0.27;
+    const glyph = isHeart ? '♥' : '♠';
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.font = 'bold 215px "Georgia", "Times New Roman", serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Subtle warm-white lower-right rim highlight for recessed porcelain feel
+    ctx.fillStyle = 'rgba(255, 250, 240, 0.55)';
+    ctx.fillText(glyph, 3, 4);
+
+    // Main suit with soft dark upper-left inner bevel depth
+    ctx.fillStyle = isHeart ? '#d9431a' : '#0d1d3a';
+    ctx.shadowColor = 'rgba(6, 12, 28, 0.32)';
+    ctx.shadowBlur = 6;
+    ctx.shadowOffsetX = -2;
+    ctx.shadowOffsetY = -2;
+    ctx.fillText(glyph, 0, 0);
+    ctx.restore();
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.encoding = THREE.sRGBEncoding;
+    tex.anisotropy = 4;
+    return tex;
+  }
+
+  function makeShadowDiscTexture(opacity) {
+    const THREE = window.THREE;
+    const size = 256;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(size / 2, size / 2, size * 0.08, size / 2, size / 2, size * 0.49);
+    g.addColorStop(0, `rgba(2, 7, 18, ${opacity})`);
+    g.addColorStop(0.5, `rgba(2, 7, 18, ${(opacity * 0.46).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(2, 7, 18, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+    return new THREE.CanvasTexture(c);
+  }
+
+  function buildStudioEnvironment(renderer) {
+    const THREE = window.THREE;
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    pmrem.compileEquirectangularShader();
+
+    // Warm neutral studio void + warm ivory/champagne strips (no cold blue wash)
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x05070e);
+
+    const addStrip = (w, h, r, g, b, pos, lookAt) => {
+      const col = new THREE.Color();
+      col.setRGB(r, g, b);
+      const mat = new THREE.MeshBasicMaterial({ color: col });
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+      mesh.position.set(pos[0], pos[1], pos[2]);
+      mesh.lookAt(lookAt[0], lookAt[1], lookAt[2]);
+      envScene.add(mesh);
+    };
+
+    addStrip(24, 24, 0.04, 0.09, 0.22, [0, -10, 0], [0, 0, 0]);           // Deep navy velvet bottom bounce
+    addStrip(14, 2.6, 3.0, 2.7, 2.1, [-1.2, 10.5, 2.6], [0, 0.8, 0]);   // Overhead warm champagne ribbon
+    addStrip(3.2, 12, 3.4, 3.0, 2.3, [-10.5, 4.8, 4.2], [0, 1.2, 0]);   // Left-front warm ivory key softbox
+    addStrip(2.8, 12, 0.22, 0.34, 0.62, [10.5, 2.4, 1.2], [0, 1.2, 0]); // Right-side dim cool-navy studio bounce
+
+    const rt = pmrem.fromScene(envScene, 0.025);
+    pmrem.dispose();
+    return rt.texture;
+  }
+
+  class PorcelainDice3D {
+    constructor(mountEl, stateRef, onGuideUpdate, onLost, onProgress, onOppPosUpdate) {
+      const THREE = window.THREE;
+      this.mountEl = mountEl;
+      this.state = stateRef;
+      this.onGuideUpdate = onGuideUpdate;
+      this.onOppPosUpdate = onOppPosUpdate || null;
+      this.onLost = onLost;
+      this.onProgress = onProgress || (() => {});
+      this.running = true;
+      this.rafId = 0;
+      this.time = 0;
+      this.lastTs = performance.now();
+
+      this.smoothPeek = stateRef.peekProgress || 0;
+      this.smoothReveal = stateRef.isRevealed ? 1 : 0;
+      this.smoothDuel = stateRef.duelMode ? 1 : 0;
+      this.smoothDualReveal = stateRef.dualReveal ? 1 : 0;
+      this.smoothOppPeek = stateRef.oppPeek || 0;
+      this.shakeAmp = 0;
+      this.oppShakeAmp = 0;
+      this.selfPokeAmp = 0;
+      this.oppPokeAmp = 0;
+      this.scatterAnim = 0;
+      this._guideVec = new THREE.Vector3();
+      this._lastGuideX = -999;
+      this._lastGuideY = -999;
+      this._oppVec = new THREE.Vector3();
+      this._lastOppX = -999;
+      this._lastOppY = -999;
+      this._lastOppVis = false;
+      this._raycaster = new THREE.Raycaster();
+      this._ndcVec = new THREE.Vector2();
+
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: false,
+        powerPreference: 'high-performance'
+      });
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      this.renderer.outputEncoding = THREE.sRGBEncoding;
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 0.98;
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      this.renderer.setClearColor(0x030d28, 1);
+
+      this.mountEl.innerHTML = '';
+      this.mountEl.appendChild(this.renderer.domElement);
+
+      this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
+        e.preventDefault();
+        if (this.onLost) this.onLost(new Error('WebGL 上下文已丢失'));
+      }, false);
+
+      this.onProgress(55);
+
+      this.scene = new THREE.Scene();
+      this.scene.background = makeStudioBackdropTexture();
+      this.scene.fog = new THREE.FogExp2(0x030d28, 0.022);
+      this.scene.environment = buildStudioEnvironment(this.renderer);
+
+      // Enlarged macro perspective camera (FOV 35°)
+      this.camera = new THREE.PerspectiveCamera(35, 1, 0.1, 80);
+      this.camera.position.set(1.6, 3.8, 6.4);
+      this.camLookAt = new THREE.Vector3(0, 1.55, 0);
+
+      // Brushed champagne-gold material (triangle rim, plaque, card trim, table trim)
+      this.goldMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(0xe6be68).convertSRGBToLinear(),
+        metalness: 0.62,
+        roughness: 0.28,
+        emissive: new THREE.Color(0x3a2506).convertSRGBToLinear(),
+        emissiveIntensity: 0.32,
+        bumpMap: makeBrushedMetalBump(),
+        bumpScale: 0.008,
+        envMapIntensity: 1.1
+      });
+
+      // Chiaroscuro bounce: warm top sky, deep navy velvet bottom bounce + minimal ambient fill
+      const hemi = new THREE.HemisphereLight(0xfff2dc, 0x0b1c45, 0.28);
+      this.scene.add(hemi);
+      const ambient = new THREE.AmbientLight(0xfff5e8, 0.08);
+      this.scene.add(ambient);
+
+      // Main warm key light from upper-left-front so front/top glow while right (+X) falls into shadow side
+      const key = new THREE.DirectionalLight(0xfff0d8, 1.85);
+      key.position.set(-4.8, 8.4, 5.2);
+      key.castShadow = true;
+      key.shadow.mapSize.set(2048, 2048);
+      key.shadow.camera.near = 1;
+      key.shadow.camera.far = 26;
+      const sc = 5.4;
+      key.shadow.camera.left = -sc;
+      key.shadow.camera.right = sc;
+      key.shadow.camera.top = sc;
+      key.shadow.camera.bottom = -sc;
+      key.shadow.bias = -0.0004;
+      key.shadow.normalBias = 0.02;
+      key.shadow.radius = 3.0;
+      this.scene.add(key);
+
+      // Overhead warm SpotLight for subtle tabletop pool (shifted left to reinforce chiaroscuro)
+      const spot = new THREE.SpotLight(0xfff1dc, 0.75, 34, Math.PI / 4.2, 0.82, 1.35);
+      spot.position.set(-2.2, 11.2, 4.4);
+      spot.target.position.set(0, 0.6, 0);
+      this.scene.add(spot);
+      this.scene.add(spot.target);
+
+      // Warm back-left rim light carving the left silhouette edge
+      const rim = new THREE.DirectionalLight(0xffe4b8, 0.32);
+      rim.position.set(-6.2, 5.4, -4.8);
+      this.scene.add(rim);
+
+      // Subtle back-right cool-indigo silhouette bounce keeping the shadow side dimensional (not pitch-black)
+      const fill = new THREE.DirectionalLight(0x3e66b8, 0.18);
+      fill.position.set(6.2, 1.4, -2.6);
+      this.scene.add(fill);
+
+      this.buildGoldDust();
+      this.buildTable();
+      this.onProgress(85);
+      this.buildDice();
+      this.buildCup();
+      this.applyLayout(this.state.layout);
+      this.applyValues(this.state.diceValues);
+
+      this.resize();
+      this.update(0.016);
+      this.renderer.render(this.scene, this.camera);
+      this.onProgress(100);
+
+      this.loop = (ts) => {
+        if (!this.running) return;
+        const dt = Math.min(0.05, (ts - this.lastTs) / 1000);
+        this.lastTs = ts;
+        this.time += dt;
+        this.update(dt);
+        this.renderer.render(this.scene, this.camera);
+        this.rafId = requestAnimationFrame(this.loop);
+      };
+      this.rafId = requestAnimationFrame(this.loop);
+    }
+
+    buildGoldDust() {
+      const THREE = window.THREE;
+      const count = 30;
+      const positions = new Float32Array(count * 3);
+      this.dustMeta = [];
+      for (let i = 0; i < count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const r = Math.random() * 3.5;
+        const x = Math.cos(angle) * r;
+        const y = 0.55 + Math.random() * 5.6;
+        const z = Math.sin(angle) * r;
+        positions[i * 3] = x;
+        positions[i * 3 + 1] = y;
+        positions[i * 3 + 2] = z;
+        this.dustMeta.push({
+          bx: x, by: y, bz: z,
+          phase: Math.random() * Math.PI * 2,
+          speed: 0.28 + Math.random() * 0.35,
+          amp: 0.14 + Math.random() * 0.22
+        });
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      const mat = new THREE.PointsMaterial({
+        map: makeGoldDustTexture(),
+        color: new THREE.Color(0xf0c875).convertSRGBToLinear(),
+        size: 0.16,
+        transparent: true,
+        opacity: 0.28,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      this.goldDust = new THREE.Points(geo, mat);
+      this.scene.add(this.goldDust);
+    }
+
+    buildTable() {
+      const THREE = window.THREE;
+      const { map: velvetMap, bumpMap: velvetBump } = makeVelvetTextures();
+      // Deep luxury royal-blue velvet tabletop
+      const tableMat = new THREE.MeshPhysicalMaterial({
+        map: velvetMap,
+        bumpMap: velvetBump,
+        bumpScale: 0.018,
+        roughness: 0.92,
+        metalness: 0.0,
+        sheen: new THREE.Color(0x3f82ff).convertSRGBToLinear().multiplyScalar(0.5),
+        envMapIntensity: 0.22
+      });
+      const tableMesh = new THREE.Mesh(new THREE.CircleGeometry(10.5, 72), tableMat);
+      tableMesh.rotation.x = -Math.PI / 2;
+      tableMesh.position.y = 0;
+      tableMesh.receiveShadow = true;
+      this.scene.add(tableMesh);
+
+      // Shadow-safe radial vignette darkening edges smoothly to #030d28
+      const vignetteMat = new THREE.MeshBasicMaterial({
+        map: makeTableVignetteTexture(),
+        transparent: true,
+        depthWrite: false
+      });
+      const vignetteMesh = new THREE.Mesh(new THREE.CircleGeometry(10.5, 72), vignetteMat);
+      vignetteMesh.rotation.x = -Math.PI / 2;
+      vignetteMesh.position.y = 0.002;
+      this.scene.add(vignetteMesh);
+
+      // Piano-lacquer curved deep walnut wooden rim
+      const walnutMat = new THREE.MeshPhysicalMaterial({
+        map: makeWalnutTexture(),
+        color: new THREE.Color(0x522a16).convertSRGBToLinear(),
+        roughness: 0.32,
+        metalness: 0.04,
+        clearcoat: 0.72,
+        clearcoatRoughness: 0.14,
+        envMapIntensity: 0.62
+      });
+      const rimMesh = new THREE.Mesh(new THREE.TorusGeometry(10.72, 0.42, 24, 96), walnutMat);
+      rimMesh.rotation.x = Math.PI / 2;
+      rimMesh.position.y = 0.06;
+      rimMesh.receiveShadow = true;
+      this.scene.add(rimMesh);
+
+      // Soft inner seam shadow ring tucking walnut & gold trim into velvet table
+      const seamShadow = new THREE.Mesh(
+        new THREE.RingGeometry(9.95, 10.35, 72),
+        new THREE.MeshBasicMaterial({
+          color: 0x020714,
+          transparent: true,
+          opacity: 0.38,
+          depthWrite: false
+        })
+      );
+      seamShadow.rotation.x = -Math.PI / 2;
+      seamShadow.position.y = 0.005;
+      this.scene.add(seamShadow);
+
+      // Fine brushed champagne-gold inlaid trim ring
+      const goldTrim = new THREE.Mesh(new THREE.TorusGeometry(10.32, 0.055, 16, 96), this.goldMat);
+      goldTrim.rotation.x = Math.PI / 2;
+      goldTrim.position.y = 0.08;
+      this.scene.add(goldTrim);
+
+      // Deep velvet AO contact shadow beneath cup
+      const cupShadowMat = new THREE.MeshBasicMaterial({
+        map: makeShadowDiscTexture(0.76),
+        transparent: true,
+        depthWrite: false
+      });
+      this.cupShadow = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 4.9), cupShadowMat);
+      this.cupShadow.rotation.x = -Math.PI / 2;
+      this.cupShadow.position.y = 0.01;
+      this.scene.add(this.cupShadow);
+
+      this.oppCupShadow = new THREE.Mesh(
+        new THREE.PlaneGeometry(5.2, 4.9),
+        cupShadowMat.clone()
+      );
+      this.oppCupShadow.rotation.x = -Math.PI / 2;
+      this.oppCupShadow.position.set(0, 0.01, -2.05);
+      this.oppCupShadow.visible = false;
+      this.scene.add(this.oppCupShadow);
+    }
+
+    buildDice() {
+      const THREE = window.THREE;
+      this.diceGroup = new THREE.Group();
+      this.scene.add(this.diceGroup);
+
+      const geom = createRoundedBoxGeometry(DIE_SIZE, DIE_SIZE, DIE_SIZE, 0.175, 8);
+      const faceOrder = [3, 4, 1, 6, 2, 5];
+      const porcelainSheen = new THREE.Color(0xfff0d6).convertSRGBToLinear().multiplyScalar(0.14);
+      this.dieMaterials = faceOrder.map((face) => {
+        const { map, bumpMap } = makeDieFaceTextures(face);
+        return new THREE.MeshPhysicalMaterial({
+          map,
+          bumpMap,
+          bumpScale: 0.044,
+          roughness: 0.24,
+          metalness: 0.0,
+          clearcoat: 0.58,
+          clearcoatRoughness: 0.11,
+          sheen: porcelainSheen,
+          envMapIntensity: 0.52
+        });
+      });
+
+      const dieShadowTex = makeShadowDiscTexture(0.74);
+      const matchGlowTex = makeGoldDustTexture();
+      const makeDieNode = (parentGroup) => {
+        const pivot = new THREE.Group();
+        const mesh = new THREE.Mesh(geom, this.dieMaterials);
+        mesh.position.y = DIE_HALF;
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        pivot.add(mesh);
+
+        const ao = new THREE.Mesh(
+          new THREE.PlaneGeometry(DIE_SIZE * 1.72, DIE_SIZE * 1.72),
+          new THREE.MeshBasicMaterial({ map: dieShadowTex, transparent: true, depthWrite: false })
+        );
+        ao.rotation.x = -Math.PI / 2;
+        ao.position.y = 0.008;
+        pivot.add(ao);
+
+        const glow = new THREE.Mesh(
+          new THREE.PlaneGeometry(DIE_SIZE * 1.85, DIE_SIZE * 1.85),
+          new THREE.MeshBasicMaterial({
+            map: matchGlowTex,
+            color: new THREE.Color(0xf4d586).convertSRGBToLinear(),
+            transparent: true,
+            opacity: 0.78,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+          })
+        );
+        glow.rotation.x = -Math.PI / 2;
+        glow.position.y = 0.014;
+        glow.visible = false;
+        pivot.add(glow);
+
+        pivot.visible = false;
+        mesh.visible = false;
+        ao.visible = false;
+
+        parentGroup.add(pivot);
+        return {
+          pivot, mesh, ao, glow,
+          closedX: 0, closedZ: 0,
+          openX: 0, openZ: 0,
+          yaw: 0, face: 1, active: true,
+          targetQuat: new THREE.Quaternion(),
+          startQuat: new THREE.Quaternion()
+        };
+      };
+
+      this.diceNodes = [];
+      for (let i = 0; i < 5; i++) {
+        this.diceNodes.push(makeDieNode(this.diceGroup));
+      }
+
+      // Opponent's 5 dice (strictly hidden until server-authorized dualReveal showdown!)
+      this.oppDiceGroup = new THREE.Group();
+      this.oppDiceGroup.position.set(0, 0, -2.05);
+      this.scene.add(this.oppDiceGroup);
+      this.oppDiceNodes = [];
+      for (let i = 0; i < 5; i++) {
+        this.oppDiceNodes.push(makeDieNode(this.oppDiceGroup));
+      }
+    }
+
+    buildCup() {
+      const THREE = window.THREE;
+      this.cupPivot = new THREE.Group();
+      this.scene.add(this.cupPivot);
+
+      // Warm cream bone-china (#f2e6d0) with refined jade-like porcelain sheen
+      const ceramicMat = new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color(0xf2e6d0).convertSRGBToLinear(),
+        roughness: 0.24,
+        metalness: 0.0,
+        clearcoat: 0.58,
+        clearcoatRoughness: 0.11,
+        sheen: new THREE.Color(0xfff0d6).convertSRGBToLinear().multiplyScalar(0.14),
+        envMapIntensity: 0.52
+      });
+
+      // Rich high-saturation coral-orange (#d9431a)
+      const coralMat = new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color(0xd9431a).convertSRGBToLinear(),
+        roughness: 0.22,
+        metalness: 0.02,
+        clearcoat: 0.65,
+        clearcoatRoughness: 0.12,
+        envMapIntensity: 0.55
+      });
+
+      // Deep midnight navy (#0b1a36)
+      const navyMat = new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color(0x0b1a36).convertSRGBToLinear(),
+        roughness: 0.16,
+        metalness: 0.08,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.08
+      });
+
+      const goldMat = this.goldMat;
+
+      // Main rounded porcelain cube body with baked structural AO vertex colors (grounded bottom skirt + shadow-side depth)
+      const cupGeom = createRoundedBoxGeometry(CUP_W, CUP_H, CUP_D, 0.52, 12);
+      const cupPos = cupGeom.attributes.position;
+      const cupColors = new Float32Array(cupPos.count * 3);
+      for (let i = 0; i < cupPos.count; i++) {
+        const vx = cupPos.getX(i);
+        const vy = cupPos.getY(i);
+        let r = 1.0, g = 1.0, b = 1.0;
+
+        // Bottom skirt velvet occlusion: smoothly darken below y < -CUP_H * 0.18
+        if (vy < -CUP_H * 0.18) {
+          const t = clamp((-CUP_H * 0.18 - vy) / (CUP_H * 0.32), 0, 1);
+          const s = t * t * (3 - 2 * t);
+          r = lerp(1.0, 0.54, s);
+          g = lerp(1.0, 0.57, s);
+          b = lerp(1.0, 0.65, s);
+        }
+
+        // Reference-matched shadow side across right half (+X): smooth cool warm-taupe shade
+        if (vx > 0) {
+          const sx = clamp(vx / (CUP_W * 0.5), 0, 1);
+          const s = sx * sx * (3 - 2 * sx);
+          r *= lerp(1.0, 0.72, s);
+          g *= lerp(1.0, 0.73, s);
+          b *= lerp(1.0, 0.77, s);
+        }
+
+        cupColors[i * 3] = r;
+        cupColors[i * 3 + 1] = g;
+        cupColors[i * 3 + 2] = b;
+      }
+      cupGeom.setAttribute('color', new THREE.BufferAttribute(cupColors, 3));
+
+      const cupBodyMat = ceramicMat.clone();
+      cupBodyMat.vertexColors = true;
+      const cupMesh = new THREE.Mesh(cupGeom, cupBodyMat);
+      cupMesh.position.y = CUP_H / 2 - 0.04;
+      cupMesh.castShadow = true;
+      cupMesh.receiveShadow = true;
+      this.cupPivot.add(cupMesh);
+
+      // Deep dark hollow cup interior (radial pitch-dark #01040c -> #0a152e inner rim)
+      const hCanvas = document.createElement('canvas');
+      hCanvas.width = 256;
+      hCanvas.height = 256;
+      const hCtx = hCanvas.getContext('2d');
+      const hGrad = hCtx.createRadialGradient(128, 128, 18, 128, 128, 128);
+      hGrad.addColorStop(0.0, '#01040c');
+      hGrad.addColorStop(0.62, '#030918');
+      hGrad.addColorStop(1.0, '#0a152e');
+      hCtx.fillStyle = hGrad;
+      hCtx.fillRect(0, 0, 256, 256);
+      const hollowTex = new THREE.CanvasTexture(hCanvas);
+      hollowTex.encoding = THREE.sRGBEncoding;
+
+      const hollowMat = new THREE.MeshStandardMaterial({
+        map: hollowTex,
+        roughness: 0.98,
+        metalness: 0.0,
+        side: THREE.DoubleSide
+      });
+      const hollowDisc = new THREE.Mesh(new THREE.CircleGeometry(CUP_W * 0.38, 36), hollowMat);
+      hollowDisc.rotation.x = Math.PI / 2;
+      hollowDisc.position.y = 0.015;
+      this.cupPivot.add(hollowDisc);
+
+      const rimRing = new THREE.Mesh(
+        new THREE.RingGeometry(CUP_W * 0.36, CUP_W * 0.44, 36),
+        new THREE.MeshStandardMaterial({ color: 0xe6dac6, roughness: 0.36, side: THREE.DoubleSide })
+      );
+      rimRing.rotation.x = Math.PI / 2;
+      rimRing.position.y = 0.012;
+      this.cupPivot.add(rimRing);
+
+      // Soft recessed drop shadow behind the front coral triangle
+      const triShadow = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.55, 1.55),
+        new THREE.MeshBasicMaterial({
+          map: makeShadowDiscTexture(0.42),
+          transparent: true,
+          depthWrite: false
+        })
+      );
+      triShadow.position.set(-0.02, CUP_H * 0.54, CUP_D / 2 + 0.003);
+      this.cupPivot.add(triShadow);
+
+      // Front face (+Z): coral-orange 3D triangle with champagne-gold rim + engraved「来一局」gold plaque
+      const goldPts = [[-0.58, -0.72], [0.76, 0], [-0.58, 0.72]];
+      const goldShape = makeRoundedTriangleShape(goldPts, 0.16);
+      const goldTriGeo = new THREE.ExtrudeGeometry(goldShape, {
+        depth: 0.08,
+        bevelEnabled: true,
+        bevelThickness: 0.032,
+        bevelSize: 0.025,
+        bevelSegments: 5
+      });
+      const goldTri = new THREE.Mesh(goldTriGeo, goldMat);
+      goldTri.position.set(-0.08, CUP_H * 0.58, CUP_D / 2 - 0.045);
+      goldTri.castShadow = true;
+      goldTri.receiveShadow = true;
+      this.cupPivot.add(goldTri);
+
+      const coralPts = [[-0.54, -0.67], [0.71, 0], [-0.54, 0.67]];
+      const coralShape = makeRoundedTriangleShape(coralPts, 0.15);
+      const coralTriGeo = new THREE.ExtrudeGeometry(coralShape, {
+        depth: 0.11,
+        bevelEnabled: true,
+        bevelThickness: 0.04,
+        bevelSize: 0.032,
+        bevelSegments: 5
+      });
+      const coralTri = new THREE.Mesh(coralTriGeo, coralMat);
+      coralTri.position.set(-0.08, CUP_H * 0.58, CUP_D / 2 - 0.015);
+      coralTri.castShadow = true;
+      coralTri.receiveShadow = true;
+      this.cupPivot.add(coralTri);
+
+      // Soft contact shadow directly behind the front plaque
+      const plaqueShadow = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.78, 0.72),
+        new THREE.MeshBasicMaterial({
+          map: makeShadowDiscTexture(0.45),
+          transparent: true,
+          depthWrite: false
+        })
+      );
+      plaqueShadow.position.set(0, CUP_H * 0.21, CUP_D / 2 + 0.004);
+      this.cupPivot.add(plaqueShadow);
+
+      // Front champagne-gold metallic plaque engraved with「来一局」
+      const plaqueTex = makePlaqueTexture();
+      const plaqueFrontMat = new THREE.MeshStandardMaterial({
+        map: plaqueTex,
+        metalness: 0.62,
+        roughness: 0.28,
+        emissive: new THREE.Color(0x3a2506).convertSRGBToLinear(),
+        emissiveIntensity: 0.28,
+        envMapIntensity: 1.05
+      });
+      const plaqueMats = [goldMat, goldMat, goldMat, goldMat, plaqueFrontMat, goldMat];
+      const plaqueMesh = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.54, 0.07), plaqueMats);
+      plaqueMesh.position.set(0, CUP_H * 0.22, CUP_D / 2 - 0.01);
+      plaqueMesh.castShadow = true;
+      plaqueMesh.receiveShadow = true;
+      this.cupPivot.add(plaqueMesh);
+
+      // Right face (+X): 3 clean deep-navy concave dots with concave rim AO discs
+      const dotAoMat = new THREE.MeshBasicMaterial({
+        map: makeShadowDiscTexture(0.55),
+        transparent: true,
+        depthWrite: false
+      });
+      const dotAoGeo = new THREE.PlaneGeometry(0.62, 0.62);
+      const dotSpecs = [
+        [0.56, CUP_H * 0.72],
+        [0.0, CUP_H * 0.50],
+        [-0.56, CUP_H * 0.28]
+      ];
+      dotSpecs.forEach(([dz, dy]) => {
+        const dotAo = new THREE.Mesh(dotAoGeo, dotAoMat);
+        dotAo.rotation.y = Math.PI / 2;
+        dotAo.position.set(CUP_W / 2 + 0.004, dy + 0.025, dz + 0.025);
+        this.cupPivot.add(dotAo);
+
+        const dot = new THREE.Mesh(new THREE.SphereGeometry(0.24, 28, 22), navyMat);
+        dot.scale.set(0.26, 1, 1);
+        dot.position.set(CUP_W / 2 - 0.014, dy, dz);
+        dot.receiveShadow = true;
+        this.cupPivot.add(dot);
+      });
+
+      // Top face (+Y): 3 LatheGeometry glossy pawns (center coral-orange, sides midnight navy)
+      const pawnProfile = [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(0.36, 0.0),
+        new THREE.Vector2(0.35, 0.08),
+        new THREE.Vector2(0.28, 0.28),
+        new THREE.Vector2(0.20, 0.62),
+        new THREE.Vector2(0.25, 0.70),
+        new THREE.Vector2(0.18, 0.76),
+        new THREE.Vector2(0.29, 0.96),
+        new THREE.Vector2(0.27, 1.12),
+        new THREE.Vector2(0.16, 1.24),
+        new THREE.Vector2(0.0, 1.28)
+      ];
+      const pawnGeo = new THREE.LatheGeometry(pawnProfile, 36);
+      const wellGeo = new THREE.RingGeometry(0.33, 0.42, 32);
+      const wellMat = new THREE.MeshStandardMaterial({ color: 0xd5cbb9, roughness: 0.4, side: THREE.DoubleSide });
+      const pawnWellAoMat = new THREE.MeshBasicMaterial({
+        map: makeShadowDiscTexture(0.82),
+        transparent: true,
+        depthWrite: false
+      });
+
+      const pawnSpecs = [
+        { x: -0.76, z: -0.04, mat: navyMat, s: 1.0 },
+        { x: 0.0, z: 0.36, mat: coralMat, s: 1.12 },
+        { x: 0.76, z: -0.04, mat: navyMat, s: 1.0 }
+      ];
+      pawnSpecs.forEach((p) => {
+        const well = new THREE.Mesh(wellGeo, wellMat);
+        well.rotation.x = -Math.PI / 2;
+        well.position.set(p.x, CUP_H - 0.032, p.z);
+        this.cupPivot.add(well);
+
+        const wellAo = new THREE.Mesh(new THREE.PlaneGeometry(0.92 * p.s, 0.92 * p.s), pawnWellAoMat);
+        wellAo.rotation.x = -Math.PI / 2;
+        wellAo.position.set(p.x, CUP_H - 0.036, p.z);
+        this.cupPivot.add(wellAo);
+
+        // Brushed champagne-gold collar bezel around each top pawn socket
+        const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.37 * p.s, 0.022, 12, 36), goldMat);
+        bezel.rotation.x = Math.PI / 2;
+        bezel.position.set(p.x, CUP_H - 0.030, p.z);
+        bezel.receiveShadow = true;
+        this.cupPivot.add(bezel);
+
+        const pawn = new THREE.Mesh(pawnGeo, p.mat);
+        pawn.scale.setScalar(p.s);
+        pawn.position.set(p.x, CUP_H - 0.075, p.z);
+        pawn.castShadow = true;
+        pawn.receiveShadow = true;
+        this.cupPivot.add(pawn);
+      });
+
+      // Back ceramic playing cards fanned diagonally (left Spade, right Heart)
+      const cw = 1.48;
+      const ch = 2.18;
+      const cr = 0.22;
+      const cardShape = new THREE.Shape();
+      cardShape.moveTo(-cw / 2 + cr, -ch / 2);
+      cardShape.lineTo(cw / 2 - cr, -ch / 2);
+      cardShape.quadraticCurveTo(cw / 2, -ch / 2, cw / 2, -ch / 2 + cr);
+      cardShape.lineTo(cw / 2, ch / 2 - cr);
+      cardShape.quadraticCurveTo(cw / 2, ch / 2, cw / 2 - cr, ch / 2);
+      cardShape.lineTo(-cw / 2 + cr, ch / 2);
+      cardShape.quadraticCurveTo(-cw / 2, ch / 2, -cw / 2, ch / 2 - cr);
+      cardShape.lineTo(-cw / 2, -ch / 2 + cr);
+      cardShape.quadraticCurveTo(-cw / 2, -ch / 2, -cw / 2 + cr, -ch / 2);
+
+      const makeCard = (isHeart, x, rotZ, rotY) => {
+        const group = new THREE.Group();
+        const bodyGeo = new THREE.ExtrudeGeometry(cardShape, {
+          depth: 0.085,
+          bevelEnabled: true,
+          bevelThickness: 0.022,
+          bevelSize: 0.022,
+          bevelSegments: 3
+        });
+        const body = new THREE.Mesh(bodyGeo, ceramicMat);
+        body.castShadow = true;
+        body.receiveShadow = true;
+        group.add(body);
+
+        const rimGeo = new THREE.ExtrudeGeometry(cardShape, {
+          depth: 0.02,
+          bevelEnabled: true,
+          bevelThickness: 0.012,
+          bevelSize: 0.014,
+          bevelSegments: 2
+        });
+        const rimMesh = new THREE.Mesh(rimGeo, goldMat);
+        rimMesh.scale.set(1.015, 1.01, 1);
+        rimMesh.position.z = 0.04;
+        group.add(rimMesh);
+
+        const faceTex = makeCardTexture(isHeart);
+        const faceMat = new THREE.MeshPhysicalMaterial({
+          map: faceTex,
+          roughness: 0.28,
+          metalness: 0.0,
+          clearcoat: 0.45,
+          clearcoatRoughness: 0.18,
+          envMapIntensity: 0.5
+        });
+        const frontFace = new THREE.Mesh(new THREE.PlaneGeometry(cw * 0.92, ch * 0.93), faceMat);
+        frontFace.position.z = 0.11;
+        frontFace.receiveShadow = true;
+        group.add(frontFace);
+
+        const backFace = new THREE.Mesh(new THREE.PlaneGeometry(cw * 0.92, ch * 0.93), ceramicMat);
+        backFace.rotation.y = Math.PI;
+        backFace.position.z = -0.025;
+        group.add(backFace);
+
+        group.position.set(x, CUP_H + 0.40, -0.82);
+        group.rotation.set(-0.08, rotY, rotZ);
+        return group;
+      };
+
+      this.cupPivot.add(makeCard(false, -0.92, 0.29, 0.18));
+      this.cupPivot.add(makeCard(true, 0.92, -0.29, -0.18));
+
+      // Opponent porcelain cup (cloned geometry with subtle navy triangle & champagne-gold center pawn)
+      this.oppCupPivot = this.cupPivot.clone(true);
+      this.oppCupPivot.traverse((child) => {
+        if (!child.isMesh) return;
+        if (child.material === coralMat) {
+          // Distinguish opponent cup: center pawn -> champagne gold, front triangle -> midnight navy
+          child.material = (child.geometry === pawnGeo) ? goldMat : navyMat;
+        }
+      });
+      this.oppCupPivot.position.set(0, 0, -2.05);
+      this.oppCupPivot.rotation.set(0, Math.PI, 0);
+      this.oppCupPivot.visible = false;
+      this.scene.add(this.oppCupPivot);
+    }
+
+    applyOpponentDice(values, layout) {
+      const THREE = window.THREE;
+      const vals = Array.isArray(values) ? values.slice(0, 5) : [];
+      const nodes = layout || computeDiceLayout(Math.max(1, vals.length || 5));
+      const tmpEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+      for (let i = 0; i < this.oppDiceNodes.length; i++) {
+        const d = this.oppDiceNodes[i];
+        const v = vals[i];
+        const slot = nodes[i] || { closedX: 0, closedZ: 0, openX: 0, openZ: 0, yaw: 0 };
+        d.closedX = slot.closedX !== undefined ? slot.closedX : 0;
+        d.closedZ = slot.closedZ !== undefined ? slot.closedZ : 0;
+        d.openX = slot.openX !== undefined ? slot.openX : slot.x || 0;
+        d.openZ = slot.openZ !== undefined ? slot.openZ : slot.z || 0;
+        d.yaw = slot.yaw || 0;
+        d.pivot.rotation.y = d.yaw;
+        if (!v) {
+          d.active = false;
+          d.pivot.visible = false;
+          continue;
+        }
+        d.active = true;
+        d.face = v;
+        const rot = FACE_ROTATIONS[v] || [0, 0];
+        tmpEuler.set(rot[0], 0, rot[1], 'XYZ');
+        d.targetQuat.setFromEuler(tmpEuler);
+        d.mesh.quaternion.copy(d.targetQuat);
+      }
+    }
+
+    triggerPoke(target) {
+      if (target === 'self') this.selfPokeAmp = 1;
+      else this.oppPokeAmp = 1;
+    }
+
+    hitTestOpponentCup(clientX, clientY) {
+      if (!this.oppCupPivot || !this.oppCupPivot.visible || !this.renderer) return false;
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      if (!rect.width || !rect.height) return false;
+      this._ndcVec.set(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1
+      );
+      this._raycaster.setFromCamera(this._ndcVec, this.camera);
+      const hits = this._raycaster.intersectObject(this.oppCupPivot, true);
+      return hits.length > 0;
+    }
+
+    applyLayout(layout) {
+      const nodes = layout || [];
+      for (let i = 0; i < this.diceNodes.length; i++) {
+        const slot = nodes[i] || { closedX: 0, closedZ: 0, openX: 0, openZ: 0, yaw: 0 };
+        const d = this.diceNodes[i];
+        d.closedX = slot.closedX !== undefined ? slot.closedX : 0;
+        d.closedZ = slot.closedZ !== undefined ? slot.closedZ : 0;
+        d.openX = slot.openX !== undefined ? slot.openX : slot.x || 0;
+        d.openZ = slot.openZ !== undefined ? slot.openZ : slot.z || 0;
+        d.yaw = slot.yaw || 0;
+        d.pivot.position.set(d.closedX, 0, d.closedZ);
+        d.pivot.rotation.y = d.yaw;
+      }
+    }
+
+    applyValues(values) {
+      const THREE = window.THREE;
+      const vals = Array.isArray(values) && values.length > 0 ? values : cryptoRollHand(5);
+      const tmpEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+      for (let i = 0; i < this.diceNodes.length; i++) {
+        const d = this.diceNodes[i];
+        const v = vals[i];
+        if (!v) {
+          d.active = false;
+          d.pivot.visible = false;
+          d.mesh.visible = false;
+          d.ao.visible = false;
+          continue;
+        }
+        d.active = true;
+        d.face = v;
+        const rot = FACE_ROTATIONS[v] || [0, 0];
+        tmpEuler.set(rot[0], 0, rot[1], 'XYZ');
+        d.targetQuat.setFromEuler(tmpEuler);
+        d.mesh.quaternion.copy(d.targetQuat);
+      }
+    }
+
+    triggerScatter() {
+      const THREE = window.THREE;
+      const tumbleEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+      const tumbleQuat = new THREE.Quaternion();
+      for (let i = 0; i < this.diceNodes.length; i++) {
+        const d = this.diceNodes[i];
+        tumbleEuler.set(
+          (cryptoRandomFloat() - 0.5) * Math.PI * 2.2,
+          (cryptoRandomFloat() - 0.5) * Math.PI * 1.6,
+          (cryptoRandomFloat() - 0.5) * Math.PI * 2.2,
+          'XYZ'
+        );
+        tumbleQuat.setFromEuler(tumbleEuler);
+        d.startQuat.copy(d.targetQuat).multiply(tumbleQuat);
+      }
+      this.scatterAnim = 1;
+    }
+
+    sync3DSize() {
+      this.resize();
+    }
+
+    resize() {
+      const w = Math.max(1, Math.round(this.mountEl.clientWidth || this.mountEl.getBoundingClientRect().width || window.innerWidth));
+      const h = Math.max(1, Math.round(this.mountEl.clientHeight || this.mountEl.getBoundingClientRect().height || window.innerHeight));
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(w, h, false);
+      this.viewW = w;
+      this.viewH = h;
+    }
+
+    update(dt) {
+      const isDuel = !!this.state.duelMode;
+      const isDualRev = isDuel && !!this.state.dualReveal;
+      const targetPeek = (this.state.isRevealed || isDualRev) ? 1 : this.state.peekProgress;
+      const targetReveal = (this.state.isRevealed || isDualRev) ? 1 : 0;
+      const speed = this.state.isDragging ? 20 : 5.4;
+
+      this.smoothPeek = lerp(this.smoothPeek, targetPeek, 1 - Math.exp(-speed * dt));
+      this.smoothReveal = lerp(this.smoothReveal, targetReveal, 1 - Math.exp(-4.6 * dt));
+      this.smoothDuel = lerp(this.smoothDuel, isDuel ? 1 : 0, 1 - Math.exp(-5.0 * dt));
+      this.smoothDualReveal = lerp(this.smoothDualReveal, isDualRev ? 1 : 0, 1 - Math.exp(-4.8 * dt));
+      this.smoothOppPeek = lerp(this.smoothOppPeek, isDualRev ? 1 : (this.state.oppPeek || 0), 1 - Math.exp(-8.5 * dt));
+
+      const targetShake = this.state.shaking ? 1 : 0;
+      this.shakeAmp = lerp(this.shakeAmp, targetShake, 1 - Math.exp(-15 * dt));
+      const targetOppShake = (isDuel && this.state.oppShaking) ? 1 : 0;
+      this.oppShakeAmp = lerp(this.oppShakeAmp, targetOppShake, 1 - Math.exp(-14 * dt));
+      this.selfPokeAmp = Math.max(0, this.selfPokeAmp - dt * 2.6);
+      this.oppPokeAmp = Math.max(0, this.oppPokeAmp - dt * 2.6);
+      this.scatterAnim = Math.max(0, this.scatterAnim - dt * 2.4);
+
+      if (this.goldDust && this.dustMeta) {
+        const pos = this.goldDust.geometry.attributes.position.array;
+        for (let i = 0; i < this.dustMeta.length; i++) {
+          const m = this.dustMeta[i];
+          pos[i * 3] = m.bx + Math.sin(this.time * m.speed + m.phase) * m.amp;
+          pos[i * 3 + 1] = m.by + Math.cos(this.time * m.speed * 0.72 + m.phase) * m.amp * 0.85;
+          pos[i * 3 + 2] = m.bz + Math.cos(this.time * m.speed * 0.6 + m.phase) * m.amp * 0.7;
+        }
+        this.goldDust.geometry.attributes.position.needsUpdate = true;
+      }
+
+      // Adaptive oblique 3/4 macro camera (solo single-cup vs duel dual-cup vs 10-dice panoramic showdown)
+      const aspect = this.camera.aspect || 0.56;
+      const vFov = (this.camera.fov * Math.PI) / 180;
+      const hFovHalf = Math.atan(Math.tan(vFov / 2) * aspect);
+      const cupProjectedHalf = 2.40;
+      const distByWidth = cupProjectedHalf / (Math.tan(hFovHalf) * 0.65);
+      const distByHeight = 4.65 / Math.tan(vFov / 2);
+      const idleDist = clamp(Math.max(distByWidth, distByHeight * 0.66), 8.8, 19.8);
+      const shortScreenFactor = aspect > 0.56 ? (1.10 + clamp((aspect - 0.56) * 0.32, 0, 0.04)) : 1.0;
+      const adjustedIdleDist = clamp(idleDist * shortScreenFactor, 8.8, 22.0);
+
+      const duelDistMul = lerp(1.0, 1.24, this.smoothDuel);
+      const peekLean = this.smoothPeek * 0.1;
+      const soloRevealShrink = 1 - 0.30 * this.smoothReveal * (1 - this.smoothDualReveal) - 0.04 * peekLean;
+      const dualShowdownDistMul = lerp(1.0, 1.04, this.smoothDualReveal);
+      const dist = adjustedIdleDist * duelDistMul * soloRevealShrink * dualShowdownDistMul;
+
+      const idleActive = !this.state.isDragging && !this.state.shaking;
+      const idleBreathYaw = idleActive ? Math.sin(this.time * 0.65) * 0.012 * (1 - this.smoothReveal) : 0;
+      const idleBreathPitch = idleActive ? Math.cos(this.time * 0.52) * 0.008 * (1 - this.smoothReveal) : 0;
+      const baseYaw = lerp(0.32, 0.20, this.smoothDuel);
+      const basePitch = lerp(0.49, 0.58, this.smoothDuel);
+      const yaw = lerp(baseYaw, 0.08, Math.max(this.smoothReveal, this.smoothDualReveal)) + idleBreathYaw;
+      const pitch = lerp(basePitch, 0.88, Math.max(this.smoothReveal, this.smoothDualReveal)) + peekLean * 0.05 + idleBreathPitch;
+
+      const baseLookY = lerp(1.52, 1.26, this.smoothDuel);
+      const lookY = lerp(baseLookY, 0.44, Math.max(this.smoothReveal, this.smoothDualReveal)) + this.smoothPeek * 0.14 * (1 - this.smoothReveal);
+      const baseLookZ = lerp(0.0, -0.35, this.smoothDuel);
+      const lookZ = lerp(baseLookZ, isDualRev ? -0.45 : (lerp(0.20, 1.15, this.smoothDuel)), Math.max(this.smoothReveal, this.smoothDualReveal));
+      this.camLookAt.set(0, lookY, lookZ);
+
+      this.camera.position.set(
+        Math.sin(yaw) * Math.cos(pitch) * dist,
+        lookY + Math.sin(pitch) * dist,
+        lookZ + Math.cos(yaw) * Math.cos(pitch) * dist
+      );
+      this.camera.lookAt(this.camLookAt);
+
+      // Self cup position (z = 0 in solo, z = +1.15 in duel) + shake + poke wobble
+      const selfBaseZ = lerp(0, 1.15, this.smoothDuel);
+      this.diceGroup.position.set(0, 0, selfBaseZ);
+
+      const liftY = this.smoothPeek * 2.55 + this.smoothReveal * 1.48 + this.smoothDualReveal * 0.95;
+      const tiltX = -this.smoothPeek * 0.22 - this.smoothReveal * 0.08;
+      const tiltZ = -this.smoothPeek * 0.07;
+
+      const sx = Math.sin(this.time * 48) * this.shakeAmp * 0.38;
+      const sy = Math.abs(Math.cos(this.time * 40)) * this.shakeAmp * 0.22;
+      const sz = Math.cos(this.time * 43) * this.shakeAmp * 0.18;
+      const srz = Math.sin(this.time * 36) * this.shakeAmp * 0.18 + Math.sin(this.time * 44) * this.selfPokeAmp * 0.14;
+      const srx = Math.cos(this.time * 31) * this.shakeAmp * 0.12 + Math.cos(this.time * 38) * this.selfPokeAmp * 0.08;
+
+      const selfRevealShiftZ = isDualRev ? (this.smoothDualReveal * 1.25) : (-this.smoothReveal * 1.38);
+      this.cupPivot.position.set(sx, liftY + sy, selfBaseZ + sz + selfRevealShiftZ);
+      this.cupPivot.rotation.set(tiltX + srx, -0.14 - 0.05 * this.smoothPeek, tiltZ + srz);
+
+      const shScale = 1 + this.smoothPeek * 0.28 + this.smoothReveal * 0.24;
+      this.cupShadow.scale.set(shScale, shScale, 1);
+      this.cupShadow.position.set(sx * 0.7, 0.01, selfBaseZ + sz * 0.7 + selfRevealShiftZ * 0.72);
+      this.cupShadow.material.opacity = clamp(1 - this.smoothPeek * 0.6 - this.smoothReveal * 0.34, 0.06, 1);
+
+      // Opponent cup (facing me at z = -2.05) + live shake + away-from-me peek + poke + dualReveal lift
+      const showOpp = this.smoothDuel > 0.02;
+      this.oppCupPivot.visible = showOpp;
+      this.oppCupShadow.visible = showOpp;
+      let oppLiftY = 0;
+      if (showOpp) {
+        const oppBaseZ = -2.05;
+        oppLiftY = this.smoothOppPeek * (isDualRev ? 3.85 : 0.95);
+        // Away from me (+X rotation tilts back edge away so opponent peeks without exposing dice to me!)
+        const oppTiltX = isDualRev ? 0.18 * this.smoothDualReveal : (this.smoothOppPeek * 0.26);
+        const osx = Math.sin(this.time * 46 + 1.3) * this.oppShakeAmp * 0.34;
+        const osy = Math.abs(Math.cos(this.time * 39 + 0.7)) * this.oppShakeAmp * 0.20;
+        const osz = Math.cos(this.time * 41 + 0.4) * this.oppShakeAmp * 0.16;
+        const osrz = Math.sin(this.time * 35) * this.oppShakeAmp * 0.16 + Math.sin(this.time * 44) * this.oppPokeAmp * 0.14;
+        const osrx = Math.cos(this.time * 30) * this.oppShakeAmp * 0.10 + Math.cos(this.time * 38) * this.oppPokeAmp * 0.08;
+        const oppShiftZ = -this.smoothDualReveal * 1.35;
+
+        this.oppCupPivot.position.set(osx, oppLiftY + osy, oppBaseZ + osz + oppShiftZ);
+        this.oppCupPivot.rotation.set(oppTiltX + osrx, Math.PI + 0.10, osrz);
+
+        const oShScale = 1 + this.smoothOppPeek * 0.25 + this.smoothDualReveal * 0.25;
+        this.oppCupShadow.scale.set(oShScale, oShScale, 1);
+        this.oppCupShadow.position.set(osx * 0.7, 0.01, oppBaseZ + osz * 0.7 + oppShiftZ * 0.72);
+        this.oppCupShadow.material.opacity = clamp(1 - this.smoothOppPeek * 0.5 - this.smoothDualReveal * 0.4, 0.06, 1);
+      }
+
+      // Self 5 dice: ironclad zero-clipping + warm gold match glow on dualReveal
+      const cupLift = this.smoothPeek;
+      const showDice = (cupLift > 0.02 && !this.state.shaking) || isDualRev;
+      const expandT = clamp((cupLift - 0.02) / 0.52, 0, 1);
+      const expandSmooth = expandT * expandT * (3 - 2 * expandT);
+      const calledFace = this.state.dualCalledFace || 0;
+
+      for (let i = 0; i < this.diceNodes.length; i++) {
+        const d = this.diceNodes[i];
+        if (!d.active || !showDice) {
+          d.pivot.visible = false;
+          d.mesh.visible = false;
+          d.ao.visible = false;
+          d.glow.visible = false;
+          continue;
+        }
+        d.pivot.visible = true;
+        d.mesh.visible = true;
+        d.ao.visible = true;
+
+        const curX = lerp(d.closedX, d.openX, expandSmooth);
+        const curZ = lerp(d.closedZ, d.openZ, expandSmooth);
+        const hop = Math.sin(this.scatterAnim * Math.PI) * 0.22 * (0.72 + (i % 3) * 0.14);
+        d.pivot.position.set(curX, hop, curZ);
+        if (this.scatterAnim > 0.001) {
+          const settleT = 1 - this.scatterAnim;
+          const easeOut = 1 - Math.pow(1 - settleT, 3);
+          d.mesh.quaternion.copy(d.startQuat).slerp(d.targetQuat, easeOut);
+        } else {
+          d.mesh.quaternion.copy(d.targetQuat);
+        }
+        d.ao.scale.setScalar(1 + hop * 0.4);
+        d.ao.material.opacity = clamp((1 - hop * 1.3) * Math.min(1, expandSmooth * 1.5), 0.18, 1);
+        const isMatch = isDualRev && calledFace > 0 && (d.face === calledFace || (calledFace !== 1 && d.face === 1));
+        d.glow.visible = isMatch;
+        if (isMatch) {
+          d.glow.material.opacity = 0.65 + Math.sin(this.time * 5.2 + i) * 0.18;
+        }
+      }
+
+      // Opponent 5 dice: STRICTLY hidden unless server-authorized dualReveal === true
+      const showOppDice = isDualRev && this.smoothDualReveal > 0.05;
+      const oppExp = clamp(this.smoothDualReveal * 1.35, 0, 1);
+      const oppExpSmooth = oppExp * oppExp * (3 - 2 * oppExp);
+      for (let i = 0; i < this.oppDiceNodes.length; i++) {
+        const d = this.oppDiceNodes[i];
+        if (!d.active || !showOppDice) {
+          d.pivot.visible = false;
+          d.mesh.visible = false;
+          d.ao.visible = false;
+          d.glow.visible = false;
+          continue;
+        }
+        d.pivot.visible = true;
+        d.mesh.visible = true;
+        d.ao.visible = true;
+        d.pivot.position.set(lerp(d.closedX, d.openX, oppExpSmooth), 0, lerp(d.closedZ, d.openZ, oppExpSmooth));
+        d.mesh.quaternion.copy(d.targetQuat);
+        d.ao.material.opacity = clamp(oppExpSmooth, 0.18, 1);
+        const isMatch = calledFace > 0 && (d.face === calledFace || (calledFace !== 1 && d.face === 1));
+        d.glow.visible = isMatch;
+        if (isMatch) {
+          d.glow.material.opacity = 0.65 + Math.sin(this.time * 5.2 + i + 2) * 0.18;
+        }
+      }
+
+      if (this.onGuideUpdate && this.viewW && this.viewH) {
+        this._guideVec.set(CUP_W * 0.62, CUP_H * 0.48 + liftY * 0.52, selfBaseZ + 0.35);
+        this._guideVec.project(this.camera);
+        const sxPx = (this._guideVec.x * 0.5 + 0.5) * this.viewW;
+        const syPx = (-this._guideVec.y * 0.5 + 0.5) * this.viewH;
+        const gx = clamp(sxPx, this.viewW * 0.62, this.viewW - 46);
+        const gy = clamp(syPx, this.viewH * 0.24, this.viewH * 0.66);
+        if (Math.abs(gx - this._lastGuideX) > 0.25 || Math.abs(gy - this._lastGuideY) > 0.25) {
+          this._lastGuideX = gx;
+          this._lastGuideY = gy;
+          this.onGuideUpdate({ x: gx, y: gy });
+        }
+      }
+
+      if (this.onOppPosUpdate && this.viewW && this.viewH) {
+        if (showOpp && !isDualRev) {
+          this._oppVec.set(0, CUP_H + 1.55 + oppLiftY * 0.35, -2.05);
+          this._oppVec.project(this.camera);
+          const ox = clamp((this._oppVec.x * 0.5 + 0.5) * this.viewW, 74, this.viewW - 74);
+          const oy = clamp((-this._oppVec.y * 0.5 + 0.5) * this.viewH, 92, this.viewH * 0.46);
+          if (!this._lastOppVis || Math.abs(ox - this._lastOppX) > 0.35 || Math.abs(oy - this._lastOppY) > 0.35) {
+            this._lastOppVis = true;
+            this._lastOppX = ox;
+            this._lastOppY = oy;
+            this.onOppPosUpdate({ x: ox, y: oy, visible: true });
+          }
+        } else if (this._lastOppVis) {
+          this._lastOppVis = false;
+          this.onOppPosUpdate({ x: this._lastOppX, y: this._lastOppY, visible: false });
+        }
+      }
+    }
+
+    destroy() {
+      this.running = false;
+      cancelAnimationFrame(this.rafId);
+      if (this.renderer) {
+        this.renderer.dispose();
+      }
+    }
+  }
+
+  class PorcelainDiceStage {
+    constructor(opts) {
+      this.mount3d = opts.mount3d;
+      this.errorEl = opts.errorEl || null;
+      this.onGuideUpdate = opts.onGuideUpdate || null;
+      this.onOppPosUpdate = opts.onOppPosUpdate || null;
+      this.onProgress = opts.onProgress || (() => {});
+      const initDice = Array.isArray(opts.initialDice) && opts.initialDice.length > 0
+        ? opts.initialDice.slice(0, 5)
+        : cryptoRollHand(5);
+      this.state = {
+        diceValues: initDice,
+        layout: computeDiceLayout(Math.max(1, initDice.length)),
+        peekProgress: 0,
+        isRevealed: false,
+        isDragging: false,
+        shaking: false,
+        duelMode: false,
+        oppShaking: false,
+        oppPeek: 0,
+        dualReveal: false,
+        dualCalledFace: 0
+      };
+
+      this.engine3d = null;
+      this.onResizeBound = () => this.sync3DSize();
+      window.addEventListener('resize', this.onResizeBound);
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', this.onResizeBound);
+      }
+
+      this.resizeObserver = null;
+      if (typeof ResizeObserver !== 'undefined' && this.mount3d) {
+        this.resizeObserver = new ResizeObserver(() => this.sync3DSize());
+        this.resizeObserver.observe(this.mount3d);
+      }
+
+      this.init3D();
+    }
+
+    reportError(err) {
+      const msg = err && err.message ? err.message : String(err);
+      console.error('[LaiYiJu 3D Error]', err);
+      if (this.errorEl) {
+        this.errorEl.textContent = `3D 渲染错误：${msg}`;
+        this.errorEl.classList.remove('hidden');
+      }
+      this.onProgress(100);
+    }
+
+    init3D() {
+      if (!window.THREE) {
+        this.reportError(new Error('未加载本地 /libs/three.min.js'));
+        return;
+      }
+      if (!this.mount3d) {
+        this.reportError(new Error('找不到 #dice-stage-3d 容器'));
+        return;
+      }
+      try {
+        this.engine3d = new PorcelainDice3D(
+          this.mount3d,
+          this.state,
+          this.onGuideUpdate,
+          (err) => this.reportError(err),
+          this.onProgress,
+          this.onOppPosUpdate
+        );
+        if (this.errorEl) {
+          this.errorEl.classList.add('hidden');
+          this.errorEl.textContent = '';
+        }
+      } catch (err) {
+        this.reportError(err);
+      }
+    }
+
+    setDiceValues(vals, relayout = false) {
+      this.state.diceValues = Array.isArray(vals) && vals.length > 0 ? vals.slice(0, 5) : cryptoRollHand(5);
+      if (relayout) {
+        this.state.layout = computeDiceLayout(Math.max(1, this.state.diceValues.length));
+      }
+      if (this.engine3d) {
+        if (relayout) this.engine3d.applyLayout(this.state.layout);
+        this.engine3d.applyValues(this.state.diceValues);
+        if (relayout) this.engine3d.triggerScatter();
+      }
+    }
+
+    setPeekProgress(p, isDragging = false) {
+      this.state.peekProgress = clamp(p, 0, 1);
+      this.state.isDragging = !!isDragging;
+    }
+
+    setRevealed(revealed) {
+      this.state.isRevealed = !!revealed;
+      this.state.peekProgress = revealed ? 1 : 0;
+      this.state.isDragging = false;
+    }
+
+    setShaking(shaking) {
+      this.state.shaking = !!shaking;
+    }
+
+    setDuelMode(active) {
+      this.state.duelMode = !!active;
+      if (!active) {
+        this.state.oppShaking = false;
+        this.state.oppPeek = 0;
+        this.state.dualReveal = false;
+        this.state.dualCalledFace = 0;
+      }
+    }
+
+    setOpponentShaking(shaking) {
+      this.state.oppShaking = !!shaking;
+    }
+
+    setOpponentPeek(peek) {
+      this.state.oppPeek = clamp(Number(peek) || 0, 0, 1);
+    }
+
+    triggerPoke(target) {
+      if (this.engine3d) this.engine3d.triggerPoke(target);
+    }
+
+    setDualReveal(active, oppDice = null, calledFace = 0) {
+      this.state.dualReveal = !!active;
+      this.state.dualCalledFace = active ? (Number(calledFace) || 0) : 0;
+      if (active && this.engine3d && Array.isArray(oppDice) && oppDice.length > 0) {
+        this.engine3d.applyOpponentDice(oppDice, computeDiceLayout(oppDice.length));
+      }
+    }
+
+    hitTestOpponentCup(clientX, clientY) {
+      return this.engine3d ? this.engine3d.hitTestOpponentCup(clientX, clientY) : false;
+    }
+
+    triggerScatter() {
+      this.state.layout = computeDiceLayout(Math.max(1, this.state.diceValues.length));
+      if (this.engine3d) {
+        this.engine3d.applyLayout(this.state.layout);
+        this.engine3d.triggerScatter();
+      }
+    }
+
+    sync3DSize() {
+      this.resize();
+    }
+
+    resize() {
+      if (this.engine3d) this.engine3d.resize();
+    }
+
+    destroy() {
+      window.removeEventListener('resize', this.onResizeBound);
+      if (window.visualViewport) {
+        window.visualViewport.removeEventListener('resize', this.onResizeBound);
+      }
+      if (this.resizeObserver) {
+        this.resizeObserver.disconnect();
+        this.resizeObserver = null;
+      }
+      if (this.engine3d) this.engine3d.destroy();
+    }
+  }
+
+  window.PorcelainDiceStage = PorcelainDiceStage;
+})();
