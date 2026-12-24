@@ -149,6 +149,14 @@
   }
 
   const token = getOrCreateToken();
+  const initialUrlRoom = (new URLSearchParams(window.location.search).get('room') || '').trim().toUpperCase();
+  if (initialUrlRoom) {
+    try { sessionStorage.setItem('pendingRoomId', initialUrlRoom); } catch (_) {}
+  }
+  const pendingSavedRoom = (() => {
+    try { return (sessionStorage.getItem('pendingRoomId') || '').trim().toUpperCase(); } catch (_) { return ''; }
+  })();
+
   const state = {
     token,
     name: getOrCreateName(token),
@@ -163,7 +171,8 @@
     history: [],
     // Online room state
     socket: null,
-    roomCodeFromUrl: (new URLSearchParams(window.location.search).get('room') || '').trim().toUpperCase(),
+    socketAuthed: false,
+    roomCodeFromUrl: initialUrlRoom || pendingSavedRoom,
     currentRoom: null,
     gameView: null,
     copyAfterCreate: false,
@@ -444,47 +453,56 @@
 
   const isWeChatBrowser = /MicroMessenger/i.test(navigator.userAgent || '');
 
-  function configureWeChatShareData(roomCode) {
-    const url = roomCode ? `${window.location.origin}/dice?room=${roomCode}` : window.location.href;
-    const title = roomCode ? `【来一局】大话骰 6868 · 房间：${roomCode}` : '【来一局】大话骰 6868';
-    const desc = '双人联机吹牛，语音开麦，快来戳我骰盅！点开即玩';
-    const imgUrl = `${window.location.origin}/assets/logo.png`;
-    if (window.wx && typeof window.wx.ready === 'function') {
-      try {
-        window.wx.ready(() => {
-          if (typeof window.wx.updateAppMessageShareData === 'function') {
-            window.wx.updateAppMessageShareData({ title, desc, link: url, imgUrl });
-          }
-          if (typeof window.wx.updateTimelineShareData === 'function') {
-            window.wx.updateTimelineShareData({ title, link: url, imgUrl });
-          }
-        });
-      } catch (_) {}
-    }
-    return { url, title, desc };
+  function buildRoomInvitePayload(roomCode) {
+    const code = String(roomCode || '').trim().toUpperCase();
+    const url = code ? `${window.location.origin}/dice?room=${code}` : window.location.href;
+    const title = code ? `来一局 · 房间${code} 邀你摇骰吹牛` : '来一局 · 邀你摇骰吹牛';
+    const text = `来一局大话骰！点开直接进房：${url}（门禁暗号：6868）`;
+    return { code, url, title, text };
   }
 
   async function triggerSmartShareFlow() {
     const roomCode = state.currentRoom ? state.currentRoom.code : '';
-    const { url, title, desc } = configureWeChatShareData(roomCode);
+    const { code, url, title, text } = buildRoomInvitePayload(roomCode);
+
+    // 1. Lock URL & page title immediately so WeChat native top-right share grabs this exact room
+    if (code) {
+      window.history.replaceState(null, '', `/dice?room=${code}`);
+    }
+    document.title = title;
+
+    // 2. Dual-copy invite message to clipboard right away
+    await copyText(text);
+
+    // 3. Branch cleanly by browser environment (zero unsigned wx.config dependency!)
+    const guideEl = $('wx-share-guide');
+    const arrowWrap = $('wx-guide-arrow-wrap');
+    const guideTitle = $('wx-guide-title');
+    const guideSub = $('wx-guide-sub');
+    const openWxBtn = $('btn-wx-open-app');
 
     if (isWeChatBrowser) {
-      const guideTitle = $('wx-guide-title');
+      if (arrowWrap) arrowWrap.classList.remove('hidden');
+      if (openWxBtn) openWxBtn.classList.add('hidden');
       if (guideTitle) guideTitle.textContent = title;
-      if ($('wx-share-guide')) $('wx-share-guide').classList.remove('hidden');
+      if (guideSub) guideSub.textContent = '✅ 邀请链接也已复制，可直接粘贴发群里';
+      if (guideEl) guideEl.classList.remove('hidden');
       return;
     }
 
     if (typeof navigator.share === 'function') {
       try {
-        await navigator.share({ title, text: desc, url });
+        await navigator.share({ title, text, url });
         return;
       } catch (_) {}
     }
 
-    const inviteMsg = `【来一局大话骰】房间暗号 ${roomCode || '6868'}，复制链接在微信打开点开即玩：${url}`;
-    const ok = await copyText(inviteMsg);
-    showToast(ok ? '已复制邀请链接，快去微信发给好友吧！' : url);
+    // External browser fallback: show card with one-tap "一键打开微信去粘贴" (weixin://) + QR
+    if (arrowWrap) arrowWrap.classList.add('hidden');
+    if (openWxBtn) openWxBtn.classList.remove('hidden');
+    if (guideTitle) guideTitle.textContent = title;
+    if (guideSub) guideSub.textContent = '✅ 邀请链接已复制到剪贴板，点下方直接打开微信粘贴发给好友！';
+    if (guideEl) guideEl.classList.remove('hidden');
   }
 
   async function showInvitePosterNow() {
@@ -932,10 +950,36 @@
     }
   }
 
+  function tryAutoJoinPendingRoom() {
+    let targetCode = state.roomCodeFromUrl;
+    if (!targetCode) {
+      try { targetCode = (sessionStorage.getItem('pendingRoomId') || '').trim().toUpperCase(); } catch (_) {}
+    }
+    if (!targetCode || state.currentRoom) return;
+    state.roomCodeFromUrl = targetCode;
+
+    const doJoin = () => {
+      const sock = ensureSocket();
+      if (!sock) return;
+      if (state.socketAuthed && state.roomCodeFromUrl && !state.currentRoom) {
+        const code = state.roomCodeFromUrl;
+        state.roomCodeFromUrl = '';
+        sock.emit('join_room', { code });
+      }
+    };
+
+    if (typeof window.io === 'function') {
+      doJoin();
+    } else {
+      window.addEventListener('DOMContentLoaded', doJoin, { once: true });
+    }
+  }
+
   function unlockPassGate() {
     localStorage.setItem(PASS_KEY, 'ok');
     $('pass-gate').classList.add('hidden');
     maybePromptNick();
+    tryAutoJoinPendingRoom();
     scheduleSensorCheck();
     setTimeout(sync3DSize, 100);
     setTimeout(sync3DSize, 350);
@@ -1013,6 +1057,7 @@
     if (localStorage.getItem(PASS_KEY) === 'ok') {
       gate.classList.add('hidden');
       maybePromptNick();
+      tryAutoJoinPendingRoom();
       scheduleSensorCheck();
       setTimeout(sync3DSize, 100);
       setTimeout(sync3DSize, 350);
@@ -1143,10 +1188,14 @@
     });
 
     socket.on('auth_ok', () => {
-      if (state.roomCodeFromUrl && !state.currentRoom) {
-        const code = state.roomCodeFromUrl;
+      state.socketAuthed = true;
+      let pending = state.roomCodeFromUrl;
+      if (!pending) {
+        try { pending = (sessionStorage.getItem('pendingRoomId') || '').trim().toUpperCase(); } catch (_) {}
+      }
+      if (pending && !state.currentRoom) {
         state.roomCodeFromUrl = '';
-        socket.emit('join_room', { code });
+        socket.emit('join_room', { code: pending });
       }
     });
 
@@ -1155,9 +1204,12 @@
         window.location.replace(`/?room=${data.room.code}`);
         return;
       }
+      try { sessionStorage.removeItem('pendingRoomId'); } catch (_) {}
+      state.roomCodeFromUrl = '';
       state.mode = 'online';
       state.currentRoom = data.room;
-      window.history.replaceState({}, '', `${window.location.pathname}?room=${data.room.code}`);
+      window.history.replaceState(null, '', `/dice?room=${data.room.code}`);
+      document.title = `来一局 · 房间${data.room.code} 邀你摇骰吹牛`;
       updateRoomPill();
       renderRoomSheet();
       renderOnlineOverlay();
@@ -1766,13 +1818,21 @@
         if (e.target.id === 'wx-share-guide') $('wx-share-guide').classList.add('hidden');
       };
     }
+    if ($('btn-wx-open-app')) {
+      $('btn-wx-open-app').onclick = () => {
+        const roomCode = state.currentRoom ? state.currentRoom.code : '';
+        const { text } = buildRoomInvitePayload(roomCode);
+        copyText(text);
+        showToast('正在打开微信，直接粘贴发送即可');
+        setTimeout(() => { window.location.href = 'weixin://'; }, 120);
+      };
+    }
     if ($('btn-wx-guide-copy')) {
       $('btn-wx-guide-copy').onclick = () => {
         const roomCode = state.currentRoom ? state.currentRoom.code : '';
-        const url = roomCode ? `${window.location.origin}/dice?room=${roomCode}` : window.location.href;
-        const msg = `【来一局大话骰】房间暗号 ${roomCode || '6868'}，复制链接在微信打开点开即玩：${url}`;
-        copyText(msg).then((ok) => {
-          showToast(ok ? '已复制邀请链接，快去微信发给好友吧！' : url);
+        const { text, url } = buildRoomInvitePayload(roomCode);
+        copyText(text).then((ok) => {
+          showToast(ok ? '已复制邀请链接，快去微信粘贴发给好友！' : url);
         });
       };
     }
