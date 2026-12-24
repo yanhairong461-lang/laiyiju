@@ -515,20 +515,76 @@ html, body {
   justify-content: flex-end;
 }
 
+.bid-controls-active {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bid-controls-wait {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 4px;
+}
+
+.bid-wait-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(250, 242, 228, 0.86);
+  letter-spacing: 0.04em;
+}
+
+.bid-current-badge {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(240, 200, 117, 0.16);
+  border: 1px solid rgba(240, 200, 117, 0.45);
+  color: var(--gold-bright);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 .bid-face-btn {
+  position: relative;
   appearance: none;
   border: 1.5px solid transparent;
   background: rgba(255, 255, 255, 0.06);
   border-radius: 8px;
   padding: 2px;
   cursor: pointer;
-  transition: transform 0.12s ease, border-color 0.12s ease;
+  transition: transform 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
 }
 
 .bid-face-btn.selected {
-  border-color: var(--gold-bright);
-  background: rgba(230, 190, 104, 0.24);
-  transform: scale(1.06);
+  border-color: #eb643d;
+  box-shadow: 0 0 0 1px rgba(242, 220, 166, 0.85), 0 0 10px rgba(235, 100, 61, 0.45);
+  background: rgba(235, 100, 61, 0.24);
+  transform: scale(1.07);
+}
+
+.bid-face-btn:disabled {
+  opacity: 0.28;
+  cursor: not-allowed;
+  filter: grayscale(0.6);
+}
+
+.bid-wild-tag {
+  position: absolute;
+  left: 50%;
+  bottom: -6px;
+  transform: translateX(-50%);
+  padding: 0 3px;
+  border-radius: 4px;
+  background: #e6be68;
+  color: #1f1404;
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .bid-face-btn svg {
@@ -556,9 +612,10 @@ html, body {
 
 .bid-submit-btn {
   flex: 1.45;
-  background: linear-gradient(180deg, #f2d58a 0%, #cf9f44 100%);
-  color: #1f1404;
-  box-shadow: inset 0 1px 0 rgba(255, 250, 232, 0.5);
+  background: linear-gradient(180deg, #eb643d 0%, #b83718 100%);
+  border: 1px solid rgba(242, 220, 166, 0.72);
+  color: #fffcf5;
+  box-shadow: inset 0 1px 0 rgba(255, 236, 208, 0.45);
 }
 
 .bid-submit-btn:disabled {
@@ -567,9 +624,9 @@ html, body {
 
 .bid-challenge-btn {
   flex: 1;
-  background: linear-gradient(180deg, #eb643d 0%, #b83718 100%);
-  border: 1px solid rgba(242, 220, 166, 0.55);
-  color: #fffcf5;
+  background: linear-gradient(180deg, #f2d58a 0%, #cf9f44 100%);
+  border: 1px solid rgba(255, 244, 210, 0.65);
+  color: #241503;
 }
 
 .bid-challenge-btn:disabled {
@@ -1843,6 +1900,32 @@ html, body {
   border-color: #f2dca6;
   background: linear-gradient(180deg, #eb643d 0%, #b83718 100%);
   box-shadow: 0 0 16px rgba(235, 100, 61, 0.55);
+}
+
+.btn-voice-ptt {
+  appearance: none;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(240, 200, 117, 0.55);
+  background: rgba(12, 30, 70, 0.78);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  color: var(--gold-bright);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: none;
+  transition: transform 0.12s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.btn-voice-ptt.is-recording {
+  transform: scale(0.96);
+  color: #fffcf5;
+  border-color: #f2dca6;
+  background: linear-gradient(180deg, #eb643d 0%, #b83718 100%);
+  box-shadow: 0 0 14px rgba(235, 100, 61, 0.55);
 }
 
 .btn-voice-hangup {

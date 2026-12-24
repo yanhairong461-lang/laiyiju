@@ -986,7 +986,7 @@
         cupShadowMat.clone()
       );
       this.oppCupShadow.rotation.x = -Math.PI / 2;
-      this.oppCupShadow.position.set(0, 0.01, -2.05);
+      this.oppCupShadow.position.set(0, 0.01, -2.75);
       this.oppCupShadow.visible = false;
       this.scene.add(this.oppCupShadow);
     }
@@ -1070,7 +1070,8 @@
 
       // Opponent's 5 dice (strictly hidden until server-authorized dualReveal showdown!)
       this.oppDiceGroup = new THREE.Group();
-      this.oppDiceGroup.position.set(0, 0, -2.05);
+      this.oppDiceGroup.position.set(0, 0, -2.75);
+      this.oppDiceGroup.scale.setScalar(0.82);
       this.scene.add(this.oppDiceGroup);
       this.oppDiceNodes = [];
       for (let i = 0; i < 5; i++) {
@@ -1417,7 +1418,8 @@
           child.material = (child.geometry === pawnGeo) ? goldMat : navyMat;
         }
       });
-      this.oppCupPivot.position.set(0, 0, -2.05);
+      this.oppCupPivot.position.set(0, 0, -2.75);
+      this.oppCupPivot.scale.setScalar(0.76);
       this.oppCupPivot.rotation.set(0, Math.PI, 0);
       this.oppCupPivot.visible = false;
       this.scene.add(this.oppCupPivot);
@@ -1554,11 +1556,15 @@
       this.smoothOppPeek = lerp(this.smoothOppPeek, isDualRev ? 1 : (this.state.oppPeek || 0), 1 - Math.exp(-8.5 * dt));
 
       const targetShake = this.state.shaking ? 1 : 0;
-      this.shakeAmp = lerp(this.shakeAmp, targetShake, 1 - Math.exp(-15 * dt));
+      this.shakeAmp = lerp(this.shakeAmp, targetShake, 1 - Math.exp(-16 * dt));
+      if (!this.state.shaking && this.shakeAmp < 0.002) this.shakeAmp = 0;
+
       const targetOppShake = (isDuel && this.state.oppShaking) ? 1 : 0;
-      this.oppShakeAmp = lerp(this.oppShakeAmp, targetOppShake, 1 - Math.exp(-14 * dt));
-      this.selfPokeAmp = Math.max(0, this.selfPokeAmp - dt * 2.6);
-      this.oppPokeAmp = Math.max(0, this.oppPokeAmp - dt * 2.6);
+      this.oppShakeAmp = lerp(this.oppShakeAmp, targetOppShake, 1 - Math.exp(-16 * dt));
+      if (!targetOppShake && this.oppShakeAmp < 0.002) this.oppShakeAmp = 0;
+
+      this.selfPokeAmp = Math.max(0, this.selfPokeAmp - dt * 2.8);
+      this.oppPokeAmp = Math.max(0, this.oppPokeAmp - dt * 2.8);
       this.scatterAnim = Math.max(0, this.scatterAnim - dt * 2.4);
 
       if (this.goldDust && this.dustMeta) {
@@ -1572,7 +1578,7 @@
         this.goldDust.geometry.attributes.position.needsUpdate = true;
       }
 
-      // Adaptive oblique 3/4 macro camera (solo single-cup vs duel dual-cup vs 10-dice panoramic showdown)
+      // Adaptive camera: Solo macro vs 2-player panoramic portrait framing (position ~(0, 7.8, 10.2), lookAt (0, 0.3, -0.2))
       const aspect = this.camera.aspect || 0.56;
       const vFov = (this.camera.fov * Math.PI) / 180;
       const hFovHalf = Math.atan(Math.tan(vFov / 2) * aspect);
@@ -1583,77 +1589,88 @@
       const shortScreenFactor = aspect > 0.56 ? (1.10 + clamp((aspect - 0.56) * 0.32, 0, 0.04)) : 1.0;
       const adjustedIdleDist = clamp(idleDist * shortScreenFactor, 8.8, 22.0);
 
-      const duelDistMul = lerp(1.0, 1.24, this.smoothDuel);
       const peekLean = this.smoothPeek * 0.1;
-      const soloRevealShrink = 1 - 0.30 * this.smoothReveal * (1 - this.smoothDualReveal) - 0.04 * peekLean;
-      const dualShowdownDistMul = lerp(1.0, 1.04, this.smoothDualReveal);
-      const dist = adjustedIdleDist * duelDistMul * soloRevealShrink * dualShowdownDistMul;
-
-      const idleActive = !this.state.isDragging && !this.state.shaking;
+      const soloDist = adjustedIdleDist * (1 - 0.30 * this.smoothReveal - 0.04 * peekLean);
+      const idleActive = !this.state.isDragging && !this.state.shaking && !isDuel;
       const idleBreathYaw = idleActive ? Math.sin(this.time * 0.65) * 0.012 * (1 - this.smoothReveal) : 0;
       const idleBreathPitch = idleActive ? Math.cos(this.time * 0.52) * 0.008 * (1 - this.smoothReveal) : 0;
-      const baseYaw = lerp(0.32, 0.20, this.smoothDuel);
-      const basePitch = lerp(0.49, 0.58, this.smoothDuel);
-      const yaw = lerp(baseYaw, 0.08, Math.max(this.smoothReveal, this.smoothDualReveal)) + idleBreathYaw;
-      const pitch = lerp(basePitch, 0.88, Math.max(this.smoothReveal, this.smoothDualReveal)) + peekLean * 0.05 + idleBreathPitch;
+      const soloYaw = lerp(0.32, 0.10, this.smoothReveal) + idleBreathYaw;
+      const soloPitch = lerp(0.49, 0.86, this.smoothReveal) + peekLean * 0.05 + idleBreathPitch;
+      const soloLookY = lerp(1.52, 0.50, this.smoothReveal) + this.smoothPeek * 0.16 * (1 - this.smoothReveal);
+      const soloLookZ = lerp(0.0, 0.20, this.smoothReveal);
 
-      const baseLookY = lerp(1.52, 1.26, this.smoothDuel);
-      const lookY = lerp(baseLookY, 0.44, Math.max(this.smoothReveal, this.smoothDualReveal)) + this.smoothPeek * 0.14 * (1 - this.smoothReveal);
-      const baseLookZ = lerp(0.0, -0.35, this.smoothDuel);
-      const lookZ = lerp(baseLookZ, isDualRev ? -0.45 : (lerp(0.20, 1.15, this.smoothDuel)), Math.max(this.smoothReveal, this.smoothDualReveal));
+      const soloCamX = Math.sin(soloYaw) * Math.cos(soloPitch) * soloDist;
+      const soloCamY = soloLookY + Math.sin(soloPitch) * soloDist;
+      const soloCamZ = soloLookZ + Math.cos(soloYaw) * Math.cos(soloPitch) * soloDist;
+
+      // Duel camera: wide-enough vertical framing for cups at z=+2.35 and z=-2.75 (5.1 units apart)
+      const duelScale = aspect < 0.62 ? clamp(0.62 / Math.max(0.42, aspect), 1.0, 1.32) : 1.0;
+      const duelCamX = 0;
+      const duelCamY = lerp(7.8, 9.6, this.smoothDualReveal) * duelScale;
+      const duelCamZ = lerp(10.2, 8.2, this.smoothDualReveal) * duelScale;
+      const duelLookY = lerp(0.30, 0.20, this.smoothDualReveal);
+      const duelLookZ = -0.20;
+
+      const camX = lerp(soloCamX, duelCamX, this.smoothDuel);
+      const camY = lerp(soloCamY, duelCamY, this.smoothDuel);
+      const camZ = lerp(soloCamZ, duelCamZ, this.smoothDuel);
+      const lookY = lerp(soloLookY, duelLookY, this.smoothDuel);
+      const lookZ = lerp(soloLookZ, duelLookZ, this.smoothDuel);
+
       this.camLookAt.set(0, lookY, lookZ);
-
-      this.camera.position.set(
-        Math.sin(yaw) * Math.cos(pitch) * dist,
-        lookY + Math.sin(pitch) * dist,
-        lookZ + Math.cos(yaw) * Math.cos(pitch) * dist
-      );
+      this.camera.position.set(camX, camY, camZ);
       this.camera.lookAt(this.camLookAt);
 
-      // Self cup position (z = 0 in solo, z = +1.15 in duel) + shake + poke wobble
-      const selfBaseZ = lerp(0, 1.15, this.smoothDuel);
+      // Self cup: solo z=0 scale=1.0 -> duel z=+2.35 scale=0.92 (100% static when idle)
+      const selfBaseZ = lerp(0, 2.35, this.smoothDuel);
+      const selfScale = lerp(1.0, 0.92, this.smoothDuel);
+      this.cupPivot.scale.setScalar(selfScale);
       this.diceGroup.position.set(0, 0, selfBaseZ);
+      this.diceGroup.scale.setScalar(selfScale);
 
       const liftY = this.smoothPeek * 2.55 + this.smoothReveal * 1.48 + this.smoothDualReveal * 0.95;
       const tiltX = -this.smoothPeek * 0.22 - this.smoothReveal * 0.08;
       const tiltZ = -this.smoothPeek * 0.07;
 
-      const sx = Math.sin(this.time * 48) * this.shakeAmp * 0.38;
-      const sy = Math.abs(Math.cos(this.time * 40)) * this.shakeAmp * 0.22;
-      const sz = Math.cos(this.time * 43) * this.shakeAmp * 0.18;
-      const srz = Math.sin(this.time * 36) * this.shakeAmp * 0.18 + Math.sin(this.time * 44) * this.selfPokeAmp * 0.14;
-      const srx = Math.cos(this.time * 31) * this.shakeAmp * 0.12 + Math.cos(this.time * 38) * this.selfPokeAmp * 0.08;
+      const sx = this.shakeAmp > 0 ? Math.sin(this.time * 48) * this.shakeAmp * 0.36 : 0;
+      const sy = this.shakeAmp > 0 ? Math.abs(Math.cos(this.time * 40)) * this.shakeAmp * 0.20 : 0;
+      const sz = this.shakeAmp > 0 ? Math.cos(this.time * 43) * this.shakeAmp * 0.16 : 0;
+      const srz = (this.shakeAmp > 0 ? Math.sin(this.time * 36) * this.shakeAmp * 0.16 : 0) +
+        (this.selfPokeAmp > 0 ? Math.sin(this.time * 44) * this.selfPokeAmp * 0.14 : 0);
+      const srx = (this.shakeAmp > 0 ? Math.cos(this.time * 31) * this.shakeAmp * 0.10 : 0) +
+        (this.selfPokeAmp > 0 ? Math.cos(this.time * 38) * this.selfPokeAmp * 0.08 : 0);
 
-      const selfRevealShiftZ = isDualRev ? (this.smoothDualReveal * 1.25) : (-this.smoothReveal * 1.38);
+      const selfRevealShiftZ = isDualRev ? (this.smoothDualReveal * 1.35) : (-this.smoothReveal * 1.38 * (1 - this.smoothDuel * 0.55));
       this.cupPivot.position.set(sx, liftY + sy, selfBaseZ + sz + selfRevealShiftZ);
-      this.cupPivot.rotation.set(tiltX + srx, -0.14 - 0.05 * this.smoothPeek, tiltZ + srz);
+      this.cupPivot.rotation.set(tiltX + srx, lerp(-0.14, 0, this.smoothDuel) - 0.05 * this.smoothPeek, tiltZ + srz);
 
-      const shScale = 1 + this.smoothPeek * 0.28 + this.smoothReveal * 0.24;
+      const shScale = selfScale * (1 + this.smoothPeek * 0.28 + this.smoothReveal * 0.24);
       this.cupShadow.scale.set(shScale, shScale, 1);
       this.cupShadow.position.set(sx * 0.7, 0.01, selfBaseZ + sz * 0.7 + selfRevealShiftZ * 0.72);
       this.cupShadow.material.opacity = clamp(1 - this.smoothPeek * 0.6 - this.smoothReveal * 0.34, 0.06, 1);
 
-      // Opponent cup (facing me at z = -2.05) + live shake + away-from-me peek + poke + dualReveal lift
+      // Opponent cup: z=-2.75, scale=0.76, Y rotated 180° (100% static when idle)
       const showOpp = this.smoothDuel > 0.02;
       this.oppCupPivot.visible = showOpp;
       this.oppCupShadow.visible = showOpp;
       let oppLiftY = 0;
       if (showOpp) {
-        const oppBaseZ = -2.05;
-        oppLiftY = this.smoothOppPeek * (isDualRev ? 3.85 : 0.95);
-        // Away from me (+X rotation tilts back edge away so opponent peeks without exposing dice to me!)
+        const oppBaseZ = -2.75;
+        oppLiftY = this.smoothOppPeek * (isDualRev ? 3.55 : 0.90);
         const oppTiltX = isDualRev ? 0.18 * this.smoothDualReveal : (this.smoothOppPeek * 0.26);
-        const osx = Math.sin(this.time * 46 + 1.3) * this.oppShakeAmp * 0.34;
-        const osy = Math.abs(Math.cos(this.time * 39 + 0.7)) * this.oppShakeAmp * 0.20;
-        const osz = Math.cos(this.time * 41 + 0.4) * this.oppShakeAmp * 0.16;
-        const osrz = Math.sin(this.time * 35) * this.oppShakeAmp * 0.16 + Math.sin(this.time * 44) * this.oppPokeAmp * 0.14;
-        const osrx = Math.cos(this.time * 30) * this.oppShakeAmp * 0.10 + Math.cos(this.time * 38) * this.oppPokeAmp * 0.08;
-        const oppShiftZ = -this.smoothDualReveal * 1.35;
+        const osx = this.oppShakeAmp > 0 ? Math.sin(this.time * 46 + 1.3) * this.oppShakeAmp * 0.28 : 0;
+        const osy = this.oppShakeAmp > 0 ? Math.abs(Math.cos(this.time * 39 + 0.7)) * this.oppShakeAmp * 0.16 : 0;
+        const osz = this.oppShakeAmp > 0 ? Math.cos(this.time * 41 + 0.4) * this.oppShakeAmp * 0.14 : 0;
+        const osrz = (this.oppShakeAmp > 0 ? Math.sin(this.time * 35) * this.oppShakeAmp * 0.14 : 0) +
+          (this.oppPokeAmp > 0 ? Math.sin(this.time * 44) * this.oppPokeAmp * 0.14 : 0);
+        const osrx = (this.oppShakeAmp > 0 ? Math.cos(this.time * 30) * this.oppShakeAmp * 0.08 : 0) +
+          (this.oppPokeAmp > 0 ? Math.cos(this.time * 38) * this.oppPokeAmp * 0.08 : 0);
+        const oppShiftZ = -this.smoothDualReveal * 1.45;
 
         this.oppCupPivot.position.set(osx, oppLiftY + osy, oppBaseZ + osz + oppShiftZ);
-        this.oppCupPivot.rotation.set(oppTiltX + osrx, Math.PI + 0.10, osrz);
+        this.oppCupPivot.rotation.set(oppTiltX + osrx, Math.PI, osrz);
 
-        const oShScale = 1 + this.smoothOppPeek * 0.25 + this.smoothDualReveal * 0.25;
+        const oShScale = 0.76 * (1 + this.smoothOppPeek * 0.25 + this.smoothDualReveal * 0.25);
         this.oppCupShadow.scale.set(oShScale, oShScale, 1);
         this.oppCupShadow.position.set(osx * 0.7, 0.01, oppBaseZ + osz * 0.7 + oppShiftZ * 0.72);
         this.oppCupShadow.material.opacity = clamp(1 - this.smoothOppPeek * 0.5 - this.smoothDualReveal * 0.4, 0.06, 1);
@@ -1741,10 +1758,10 @@
 
       if (this.onOppPosUpdate && this.viewW && this.viewH) {
         if (showOpp && !isDualRev) {
-          this._oppVec.set(0, CUP_H + 1.55 + oppLiftY * 0.35, -2.05);
+          this._oppVec.set(0, (CUP_H + 1.45) * 0.76 + oppLiftY * 0.35, -2.75);
           this._oppVec.project(this.camera);
           const ox = clamp((this._oppVec.x * 0.5 + 0.5) * this.viewW, 74, this.viewW - 74);
-          const oy = clamp((-this._oppVec.y * 0.5 + 0.5) * this.viewH, 92, this.viewH * 0.46);
+          const oy = clamp((-this._oppVec.y * 0.5 + 0.5) * this.viewH, 96, this.viewH * 0.42);
           if (!this._lastOppVis || Math.abs(ox - this._lastOppX) > 0.35 || Math.abs(oy - this._lastOppY) > 0.35) {
             this._lastOppVis = true;
             this._lastOppX = ox;

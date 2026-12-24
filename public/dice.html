@@ -51,9 +51,10 @@
     <header class="top-hud">
       <div class="top-left-group">
         <button id="btn-room-pill" class="room-pill" type="button">🎲 单机</button>
-        <button id="btn-poster-open" class="btn-top-share" type="button" aria-label="邀请好友">📤</button>
+        <button id="btn-poster-open" class="btn-top-share" type="button" aria-label="邀请好友对战">📤</button>
         <div id="voice-ctrl-wrap" class="voice-ctrl-wrap hidden">
           <button id="btn-voice-main" class="btn-voice-main" type="button">🎙️ 连麦</button>
+          <button id="btn-voice-ptt" class="btn-voice-ptt" type="button">按住说话</button>
           <button id="btn-voice-hangup" class="btn-voice-hangup hidden" type="button" aria-label="退出语音">✕</button>
         </div>
       </div>
@@ -81,19 +82,25 @@
         <span id="pattern-badge" class="pattern-badge hidden"></span>
       </div>
 
-      <!-- 联机回合叫点极简条（仅联机且轮到自己时显示） -->
+      <!-- 双人联机叫点操作台（轮到我高亮可点 / 轮到对方显示等待提示） -->
       <div id="online-bid-bar" class="online-bid-bar hidden">
-        <div class="bid-top-row">
-          <div class="bid-stepper">
-            <button id="btn-bid-minus" class="bid-step-btn" type="button">−</button>
-            <span id="bid-qty-display" class="bid-qty-display">2</span>
-            <button id="btn-bid-plus" class="bid-step-btn" type="button">+</button>
+        <div id="bid-controls-active" class="bid-controls-active">
+          <div class="bid-top-row">
+            <div class="bid-stepper">
+              <button id="btn-bid-minus" class="bid-step-btn" type="button">−</button>
+              <span id="bid-qty-display" class="bid-qty-display">2 个</span>
+              <button id="btn-bid-plus" class="bid-step-btn" type="button">+</button>
+            </div>
+            <div id="bid-face-row" class="bid-face-row"></div>
           </div>
-          <div id="bid-face-row" class="bid-face-row"></div>
+          <div class="bid-submit-row">
+            <button id="btn-bid-submit" class="bid-submit-btn" type="button">确认叫点</button>
+            <button id="btn-bid-challenge" class="bid-challenge-btn" type="button">开! 抓吹牛</button>
+          </div>
         </div>
-        <div class="bid-submit-row">
-          <button id="btn-bid-submit" class="bid-submit-btn" type="button">叫点</button>
-          <button id="btn-bid-challenge" class="bid-challenge-btn" type="button">开!</button>
+        <div id="bid-controls-wait" class="bid-controls-wait hidden">
+          <span id="bid-wait-text" class="bid-wait-text">⏳ 等待对手叫点…</span>
+          <span id="bid-current-badge" class="bid-current-badge hidden"></span>
         </div>
       </div>
 
@@ -284,7 +291,8 @@
         <img id="poster-img" class="poster-img" alt="来一局邀请海报" />
         <div class="poster-hint">长按海报即可转发微信好友或保存</div>
         <div class="poster-actions">
-          <button id="btn-poster-copy" class="sheet-gold-btn" type="button">复制链接</button>
+          <button id="btn-poster-copy" class="sheet-gold-btn" type="button">复制微信邀请链接</button>
+          <button id="btn-poster-share" class="sheet-primary-btn hidden" type="button">系统分享</button>
           <button id="btn-poster-close" class="sheet-sub-btn" type="button">关闭</button>
         </div>
       </div>

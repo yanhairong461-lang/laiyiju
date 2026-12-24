@@ -29,14 +29,16 @@
       this.getSocket = opts.getSocket;
       this.getMyToken = opts.getMyToken;
       this.getMyName = opts.getMyName;
+      this.getHostToken = opts.getHostToken || (() => '');
       this.onStateChange = opts.onStateChange || (() => {});
       this.onSpeakingChange = opts.onSpeakingChange || (() => {});
       this.onToast = opts.onToast || (() => {});
 
-      this.mode = 'idle'; // 'idle' | 'connecting' | 'active' | 'ptt'
+      this.mode = 'idle'; // 'idle' | 'acquiring' | 'connecting' | 'active' | 'ptt'
       this.muted = false;
       this.recording = false;
       this.localStream = null;
+      this.pttTempStream = null;
       this.iceServers = DEFAULT_ICE_SERVERS.slice();
       this.iceFetched = false;
 
@@ -101,13 +103,17 @@
       socket.on('voice-peers', (data) => {
         if (this.mode === 'idle' || this.mode === 'ptt') return;
         const peers = (data && Array.isArray(data.peers)) ? data.peers : [];
+        const hostToken = (data && data.hostToken) || this.getHostToken();
         if (peers.length === 0) {
           this.setMode('active');
           return;
         }
+        // Deterministic role: Host ALWAYS creates Offer, non-host waits to Answer (zero glare!)
+        const amIHost = Boolean(hostToken && this.getMyToken() === hostToken);
         peers.forEach((p) => {
           if (p && p.token && p.token !== this.getMyToken()) {
-            this.connectToPeer(p.token, p.name || '', true);
+            const shouldInitiate = hostToken ? amIHost : (String(this.getMyToken()) < String(p.token));
+            this.connectToPeer(p.token, p.name || '', shouldInitiate);
           }
         });
       });
@@ -119,7 +125,9 @@
           return;
         }
         if (this.mode === 'ptt') return;
-        const shouldInitiate = String(this.getMyToken()) < String(data.fromToken);
+        const hostToken = data.hostToken || this.getHostToken();
+        const amIHost = Boolean(hostToken && this.getMyToken() === hostToken);
+        const shouldInitiate = hostToken ? amIHost : (String(this.getMyToken()) < String(data.fromToken));
         this.connectToPeer(data.fromToken, data.fromName || '', shouldInitiate);
       });
 
@@ -201,7 +209,7 @@
       }
 
       this.unlockRemoteAudio();
-      this.setMode('connecting');
+      this.setMode('acquiring');
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -215,6 +223,7 @@
         this.localStream = stream;
         this.muted = false;
         this.setupLocalVAD(stream);
+        this.setMode('connecting');
         await this.fetchIceConfig();
 
         const sock = this.getSocket();
@@ -223,7 +232,7 @@
           sock.emit('voice-join', { name: this.getMyName() });
         }
         this.setMode('active');
-        this.onToast('语音已开启');
+        this.onToast('🟢 实时连麦已开启');
       } catch (err) {
         this.leave(true);
         const msg = err && err.name === 'NotAllowedError'
@@ -381,22 +390,50 @@
       this.onToast('当前网络限制直连，已切换为按住对讲');
     }
 
-    startPTT() {
-      if (this.mode !== 'ptt' || this.recording) return;
-      if (!this.localStream || typeof window.MediaRecorder === 'undefined') {
+    async startPTT() {
+      if (this.recording) return;
+      if (!window.isSecureContext) {
+        this.onToast('对讲语音需在 HTTPS 链接下使用');
+        return;
+      }
+      if (typeof window.MediaRecorder === 'undefined') {
         this.onToast('当前浏览器不支持对讲录音');
         return;
       }
       this.unlockRemoteAudio();
+
+      let stream = this.localStream;
+      let createdTemp = false;
+      if (!stream) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            video: false
+          });
+          this.pttTempStream = stream;
+          createdTemp = true;
+        } catch (err) {
+          const msg = err && err.name === 'NotAllowedError'
+            ? '请允许麦克风权限后再按住说话'
+            : '无法打开麦克风';
+          this.onToast(msg);
+          return;
+        }
+      }
+
       const mime = pickRecorderMime();
       try {
         this.recorder = mime
-          ? new MediaRecorder(this.localStream, { mimeType: mime, audioBitsPerSecond: 32000 })
-          : new MediaRecorder(this.localStream);
+          ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 32000 })
+          : new MediaRecorder(stream);
       } catch (_) {
         try {
-          this.recorder = new MediaRecorder(this.localStream);
+          this.recorder = new MediaRecorder(stream);
         } catch (__) {
+          if (createdTemp && this.pttTempStream) {
+            this.pttTempStream.getTracks().forEach((t) => { try { t.stop(); } catch (___) {} });
+            this.pttTempStream = null;
+          }
           this.onToast('无法启动对讲录音');
           return;
         }
@@ -407,7 +444,7 @@
       this.recording = true;
       this.localSpeaking = true;
       this.emitSpeaking();
-      this.onStateChange({ mode: this.mode, muted: false, recording: true, peerCount: 0 });
+      this.onStateChange({ mode: this.mode, muted: this.muted, recording: true, peerCount: this.peers.size });
 
       this.recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) this.recordChunks.push(ev.data);
@@ -418,8 +455,12 @@
         this.recording = false;
         this.localSpeaking = false;
         this.emitSpeaking();
-        this.onStateChange({ mode: this.mode, muted: false, recording: false, peerCount: 0 });
-        if (dur < 260 || this.recordChunks.length === 0) return;
+        if (this.pttTempStream) {
+          this.pttTempStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+          this.pttTempStream = null;
+        }
+        this.onStateChange({ mode: this.mode, muted: this.muted, recording: false, peerCount: this.peers.size });
+        if (dur < 220 || this.recordChunks.length === 0) return;
 
         const mimeType = (this.recorder && this.recorder.mimeType) || mime || 'audio/webm';
         const blob = new Blob(this.recordChunks, { type: mimeType });

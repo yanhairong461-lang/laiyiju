@@ -167,6 +167,7 @@
     currentRoom: null,
     gameView: null,
     copyAfterCreate: false,
+    openPosterAfterCreate: false,
     bidQty: 2,
     bidFace: 2,
     lastBidSyncKey: '',
@@ -436,7 +437,33 @@
 
   let oppBubbleTimer = null;
   let oppRattleTimer = null;
+  let oppShakeWatchdog = null;
+  let oppPeekWatchdog = null;
   let lastPeekEmitTs = 0;
+
+  async function showInvitePosterNow() {
+    if (!window.LaiYiJuPoster || typeof window.LaiYiJuPoster.generate !== 'function') {
+      showToast('海报组件未就绪');
+      return;
+    }
+    try {
+      showToast('正在生成邀请卡...');
+      const roomCode = state.currentRoom ? state.currentRoom.code : '';
+      const inviteUrl = roomCode
+        ? `${window.location.origin}/dice?room=${roomCode}`
+        : window.location.href;
+      const dataUrl = await window.LaiYiJuPoster.generate(inviteUrl, roomCode);
+      $('poster-img').src = dataUrl;
+      const shareBtn = $('btn-poster-share');
+      if (shareBtn) {
+        shareBtn.classList.toggle('hidden', typeof navigator.share !== 'function');
+      }
+      $('poster-modal').classList.remove('hidden');
+    } catch (err) {
+      console.error('[Poster Error]', err);
+      showToast('海报生成失败');
+    }
+  }
 
   function getPrimaryOpponent() {
     const list = (state.gameView && state.gameView.players) || (state.currentRoom && state.currentRoom.players) || [];
@@ -506,7 +533,7 @@
     state.isShaking = false;
     stage.setShaking(false);
     if (state.mode === 'online' && state.socket) {
-      state.socket.emit('player-shaking', { shaking: false });
+      state.socket.emit('player-shaking', { active: false, shaking: false });
     }
     $('btn-shake').classList.remove('is-pressing');
     clearInterval(rattleTimer);
@@ -530,7 +557,7 @@
     renderMiniDiceStrip();
   }
 
-  function startShaking() {
+  function startShaking(broadcastToPeer = true) {
     if (state.isLocked) {
       pulseLock();
       return;
@@ -546,8 +573,8 @@
       state.isShaking = true;
       shakeStartTs = performance.now();
       stage.setShaking(true);
-      if (state.mode === 'online' && state.socket) {
-        state.socket.emit('player-shaking', { shaking: true });
+      if (broadcastToPeer && state.mode === 'online' && state.socket) {
+        state.socket.emit('player-shaking', { active: true, shaking: true });
       }
       $('btn-shake').classList.add('is-pressing');
       updatePeekGuide(false, 0);
@@ -559,14 +586,14 @@
     }
   }
 
-  function triggerAutoShake(durationMs = AUTO_SHAKE_MS) {
+  function triggerAutoShake(durationMs = AUTO_SHAKE_MS, broadcastToPeer = true) {
     if (state.isLocked) {
       pulseLock();
       return;
     }
-    startShaking();
+    startShaking(broadcastToPeer);
     clearTimeout(autoShakeTimer);
-    autoShakeTimer = setTimeout(() => stopShaking(true), durationMs);
+    autoShakeTimer = setTimeout(() => stopShaking(true), Math.min(820, durationMs));
   }
 
   /* ====== 方向锁手势状态机 ====== */
@@ -968,27 +995,35 @@
 
   function renderVoiceButton(vState) {
     const btn = $('btn-voice-main');
+    const ptt = $('btn-voice-ptt');
     const hang = $('btn-voice-hangup');
     if (!btn || !hang) return;
     btn.classList.remove('is-connecting', 'is-active', 'is-muted', 'is-ptt', 'is-recording');
+    if (ptt) {
+      ptt.classList.toggle('is-recording', !!vState.recording);
+      ptt.textContent = vState.recording ? '松开发送' : '按住说话';
+    }
     if (vState.mode === 'idle') {
       btn.textContent = '🎙️ 连麦';
       hang.classList.add('hidden');
+    } else if (vState.mode === 'acquiring') {
+      btn.textContent = '🎙️ 获取麦克风';
+      btn.classList.add('is-connecting');
+      hang.classList.remove('hidden');
     } else if (vState.mode === 'connecting') {
-      btn.textContent = '⏳ 连接中';
+      btn.textContent = '⏳ 建立连接中';
       btn.classList.add('is-connecting');
       hang.classList.remove('hidden');
     } else if (vState.mode === 'ptt') {
-      btn.textContent = vState.recording ? '🎙️ 松开发送' : '🎙️ 按住对讲';
+      btn.textContent = '🎙️ 对讲模式';
       btn.classList.add('is-ptt');
-      if (vState.recording) btn.classList.add('is-recording');
       hang.classList.remove('hidden');
     } else if (vState.muted) {
       btn.textContent = '🔇 已静音';
       btn.classList.add('is-muted');
       hang.classList.remove('hidden');
     } else {
-      btn.textContent = '🎙️ 通话中';
+      btn.textContent = '🟢 实时连麦中';
       btn.classList.add('is-active');
       hang.classList.remove('hidden');
     }
@@ -1031,6 +1066,7 @@
       getSocket: () => state.socket,
       getMyToken: () => state.token,
       getMyName: () => state.name,
+      getHostToken: () => (state.currentRoom ? state.currentRoom.hostToken : ''),
       onStateChange: renderVoiceButton,
       onSpeakingChange: renderVoiceSpeaking,
       onToast: showToast
@@ -1080,11 +1116,14 @@
       syncDuelVisualState();
       $('quick-chat-input-row').classList.remove('hidden');
 
-      if (state.copyAfterCreate) {
+      if (state.openPosterAfterCreate) {
+        state.openPosterAfterCreate = false;
+        showInvitePosterNow();
+      } else if (state.copyAfterCreate) {
         state.copyAfterCreate = false;
-        const url = `${window.location.origin}/dice.html?room=${data.room.code}`;
-        copyText(url).then((ok) => {
-          showToast(ok ? `已建房 #${data.room.code} 并复制链接` : `房间 #${data.room.code}`);
+        const url = `${window.location.origin}/dice?room=${data.room.code}`;
+        copyText(`${url}\n入场暗号：6868 · 点开直接进房和我来一局！`).then((ok) => {
+          showToast(ok ? `已建房 #${data.room.code} 并复制微信邀请` : `房间 #${data.room.code}`);
         });
       } else if (data.reconnected) {
         showToast(`已重连 #${data.room.code}`);
@@ -1114,7 +1153,7 @@
         state.showdownDelayTimer = null;
         if (stage) stage.setDualReveal(false);
         setRevealed(false, false);
-        triggerAutoShake(480);
+        triggerAutoShake(480, false);
       }
 
       if (view.currentBid && view.currentBid.bidderToken !== state.token && view.phase === 'bidding') {
@@ -1149,15 +1188,24 @@
 
     socket.on('player-shaking', (data) => {
       if (!data || data.fromToken === state.token) return;
-      const shaking = !!data.shaking;
-      if (stage) stage.setOpponentShaking(shaking);
+      const active = data.active !== undefined ? !!data.active : !!data.shaking;
+      clearTimeout(oppShakeWatchdog);
+      oppShakeWatchdog = null;
       clearInterval(oppRattleTimer);
       oppRattleTimer = null;
-      if (shaking) {
+      if (stage) stage.setOpponentShaking(active);
+      if (active) {
         if (window.DiceAudio) window.DiceAudio.ceramicClink(0.42);
         oppRattleTimer = setInterval(() => {
           if (window.DiceAudio) window.DiceAudio.ceramicClink(0.36);
         }, 125);
+        // Watchdog: auto-stop opponent cup shake after 1.5s if release packet dropped
+        oppShakeWatchdog = setTimeout(() => {
+          oppShakeWatchdog = null;
+          clearInterval(oppRattleTimer);
+          oppRattleTimer = null;
+          if (stage) stage.setOpponentShaking(false);
+        }, 1500);
       } else if (window.DiceAudio) {
         window.DiceAudio.feltThud(0.45);
       }
@@ -1165,7 +1213,17 @@
 
     socket.on('player-peeking', (data) => {
       if (!data || data.fromToken === state.token) return;
-      if (stage) stage.setOpponentPeek(Number(data.peek) || 0);
+      const peek = Number(data.peek) || 0;
+      clearTimeout(oppPeekWatchdog);
+      oppPeekWatchdog = null;
+      if (stage) stage.setOpponentPeek(peek);
+      if (peek > 0.02) {
+        // Watchdog: auto-close opponent peek tilt after 3s if release missed
+        oppPeekWatchdog = setTimeout(() => {
+          oppPeekWatchdog = null;
+          if (stage) stage.setOpponentPeek(0);
+        }, 3000);
+      }
     });
 
     socket.on('poke-cup', (data) => {
@@ -1287,49 +1345,79 @@
     const turnName = view.turnName || (turnPlayer ? turnPlayer.name : '');
     hud.classList.toggle('is-my-turn', isMyTurn);
 
+    const activeControls = $('bid-controls-active');
+    const waitControls = $('bid-controls-wait');
+
     if (view.currentBid) {
       const b = view.currentBid;
       const who = b.bidderToken === state.token ? state.name : (b.bidderName || '');
-      hud.textContent = isMyTurn
-        ? `${who} 叫了 ${b.qty}个${b.face} · 轮到你`
-        : `${who} 叫了 ${b.qty}个${b.face} · 等 ${turnName}`;
+      hud.textContent = `当前叫点：${b.qty} 个 ${b.face}（${who}）`;
     } else {
-      hud.textContent = isMyTurn ? '你先叫' : `轮到 ${turnName} 叫点`;
+      hud.textContent = isMyTurn ? '轮到你先叫点' : `轮到 ${turnName} 先叫点`;
     }
 
+    bidBar.classList.remove('hidden');
+
     if (!isMyTurn) {
-      bidBar.classList.add('hidden');
+      if (activeControls) activeControls.classList.add('hidden');
+      if (waitControls) waitControls.classList.remove('hidden');
+      const waitText = $('bid-wait-text');
+      const curBadge = $('bid-current-badge');
+      if (waitText) waitText.textContent = `⏳ 等待【${turnName || '对手'}】叫点…`;
+      if (curBadge) {
+        if (view.currentBid) {
+          curBadge.textContent = `当前：${view.currentBid.qty} 个 ${view.currentBid.face}`;
+          curBadge.classList.remove('hidden');
+        } else {
+          curBadge.classList.add('hidden');
+        }
+      }
       return;
     }
 
+    if (activeControls) activeControls.classList.remove('hidden');
+    if (waitControls) waitControls.classList.add('hidden');
+
     const playerCount = (view.players || []).length || 2;
+    const minQty = view.currentBid
+      ? (view.currentBid.face < 6 ? view.currentBid.qty : Math.min(view.totalDice, view.currentBid.qty + 1))
+      : 2;
     const syncKey = `${view.roundNum}_${view.currentBid ? view.currentBid.qty + '_' + view.currentBid.face : 'none'}`;
     if (syncKey !== state.lastBidSyncKey) {
       const def = getMinValidBid(view.currentBid, view.totalDice, playerCount);
-      state.bidQty = def.qty;
+      state.bidQty = Math.max(minQty, def.qty);
       state.bidFace = def.face;
       state.lastBidSyncKey = syncKey;
     }
+    if (state.bidQty < minQty) state.bidQty = minQty;
+    if (state.bidQty > view.totalDice) state.bidQty = view.totalDice;
 
-    $('bid-qty-display').textContent = String(state.bidQty);
+    $('bid-qty-display').textContent = `${state.bidQty} 个`;
+    $('btn-bid-minus').disabled = state.bidQty <= minQty;
+    $('btn-bid-plus').disabled = state.bidQty >= view.totalDice;
+
     const faceRow = $('bid-face-row');
-    faceRow.innerHTML = [1, 2, 3, 4, 5, 6].map((f) => `
-      <button class="bid-face-btn ${state.bidFace === f ? 'selected' : ''}" type="button" data-face="${f}">${dieSvgMarkup(f)}</button>
-    `).join('');
+    faceRow.innerHTML = [1, 2, 3, 4, 5, 6].map((f) => {
+      const legal = isBidLegal(view.currentBid, state.bidQty, f, view.totalDice);
+      const wildBadge = f === 1 ? '<span class="bid-wild-tag">百搭</span>' : '';
+      return `
+        <button class="bid-face-btn ${state.bidFace === f ? 'selected' : ''}" type="button" data-face="${f}" ${legal ? '' : 'disabled'}>
+          ${dieSvgMarkup(f)}
+          ${wildBadge}
+        </button>
+      `;
+    }).join('');
     faceRow.querySelectorAll('.bid-face-btn').forEach((btn) => {
       btn.onclick = () => {
         const f = Number(btn.dataset.face);
+        if (!isBidLegal(view.currentBid, state.bidQty, f, view.totalDice)) return;
         state.bidFace = f;
-        if (view.currentBid && !isBidLegal(view.currentBid, state.bidQty, f, view.totalDice)) {
-          if (view.currentBid.qty + 1 <= view.totalDice) state.bidQty = view.currentBid.qty + 1;
-        }
         renderOnlineOverlay();
       };
     });
 
     $('btn-bid-submit').disabled = !isBidLegal(view.currentBid, state.bidQty, state.bidFace, view.totalDice);
     $('btn-bid-challenge').disabled = !view.currentBid;
-    bidBar.classList.remove('hidden');
   }
 
   /* ====== 60FPS 香槟金箔庆祝粒子引擎 ====== */
@@ -1579,21 +1667,37 @@
       });
     }
 
+    // Always-available Push-to-Talk button (100% WeChat compatible)
+    const btnVoicePtt = $('btn-voice-ptt');
+    if (btnVoicePtt) {
+      btnVoicePtt.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        const vc = ensureVoiceController();
+        if (!vc) return;
+        vc.startPTT();
+        try { btnVoicePtt.setPointerCapture(e.pointerId); } catch (_) {}
+      });
+      const stopPttBtn = () => {
+        if (voiceCtrl && voiceCtrl.recording) voiceCtrl.stopPTT();
+      };
+      btnVoicePtt.addEventListener('pointerup', stopPttBtn);
+      btnVoicePtt.addEventListener('pointercancel', stopPttBtn);
+    }
+
     const openInvitePoster = async () => {
-      if (!window.LaiYiJuPoster || typeof window.LaiYiJuPoster.generate !== 'function') {
-        showToast('海报组件未就绪');
-        return;
+      // If in solo mode, silently create a 2-player room first so URL has ?room=XXXX!
+      if (state.mode !== 'online' || !state.currentRoom) {
+        const sock = ensureSocket();
+        if (sock) {
+          state.openPosterAfterCreate = true;
+          const emitCreate = () => sock.emit('create_room', { gameId: 'liarsdice' });
+          if (sock.connected) emitCreate();
+          else sock.once('auth_ok', emitCreate);
+          showToast('正在创建双人对战房...');
+          return;
+        }
       }
-      try {
-        showToast('正在生成邀请海报...');
-        const roomCode = state.currentRoom ? state.currentRoom.code : '';
-        const dataUrl = await window.LaiYiJuPoster.generate(window.location.href, roomCode);
-        $('poster-img').src = dataUrl;
-        $('poster-modal').classList.remove('hidden');
-      } catch (err) {
-        console.error('[Poster Error]', err);
-        showToast('海报生成失败');
-      }
+      showInvitePosterNow();
     };
 
     $('btn-poster-open').onclick = () => openInvitePoster();
@@ -1606,10 +1710,25 @@
       if (e.target.id === 'poster-modal') $('poster-modal').classList.add('hidden');
     };
     $('btn-poster-copy').onclick = () => {
-      copyText(window.location.href).then((ok) => {
-        showToast(ok ? '已复制链接，快去微信粘贴' : window.location.href);
+      const roomCode = state.currentRoom ? state.currentRoom.code : '';
+      const url = roomCode ? `${window.location.origin}/dice?room=${roomCode}` : window.location.href;
+      copyText(`${url}\n入场暗号：6868 · 点开直接进房和我来一局！`).then((ok) => {
+        showToast(ok ? '已复制微信邀请链接' : url);
       });
     };
+    if ($('btn-poster-share')) {
+      $('btn-poster-share').onclick = () => {
+        const roomCode = state.currentRoom ? state.currentRoom.code : '';
+        const url = roomCode ? `${window.location.origin}/dice?room=${roomCode}` : window.location.href;
+        if (typeof navigator.share === 'function') {
+          navigator.share({
+            title: '来一局 · 双人摇骰对战',
+            text: '暗号 6868，点开直接进房和我来一局！',
+            url
+          }).catch(() => {});
+        }
+      };
+    }
     $('btn-room-sheet-close').onclick = () => $('room-sheet').classList.add('hidden');
     $('room-sheet').onclick = (e) => {
       if (e.target.id === 'room-sheet') $('room-sheet').classList.add('hidden');
@@ -1797,13 +1916,19 @@
 
     // Online bid controls
     $('btn-bid-minus').onclick = () => {
-      if (state.bidQty > 1) {
+      if (!state.gameView) return;
+      const prev = state.gameView.currentBid;
+      const minQty = prev ? (prev.face < 6 ? prev.qty : Math.min(state.gameView.totalDice, prev.qty + 1)) : 2;
+      if (state.bidQty > minQty) {
         state.bidQty -= 1;
+        if (prev && !isBidLegal(prev, state.bidQty, state.bidFace, state.gameView.totalDice)) {
+          state.bidFace = Math.min(6, prev.face + 1);
+        }
         renderOnlineOverlay();
       }
     };
     $('btn-bid-plus').onclick = () => {
-      const maxQ = state.gameView ? state.gameView.totalDice : 30;
+      const maxQ = state.gameView ? state.gameView.totalDice : 10;
       if (state.bidQty < maxQ) {
         state.bidQty += 1;
         renderOnlineOverlay();

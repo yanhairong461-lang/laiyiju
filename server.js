@@ -606,6 +606,21 @@ io.on('connection', (socket) => {
       chat: room.chat,
       reconnected: false
     });
+
+    // Auto-start 2-player Liar's Dice immediately when friend joins so both enter active duel table!
+    if (room.gameId === 'liarsdice' && room.status === 'waiting' && room.players.length >= 2) {
+      clearRoomTimers(room);
+      room.status = 'playing';
+      room.state = game.initGame(room.players);
+      room.lastActivity = Date.now();
+      pushChat(room, { text: `🎲 双人已就座，自动开局！`, system: true });
+      broadcastRoomUpdate(room);
+      broadcastGameState(room, 'shake');
+      broadcastRoomList();
+      scheduleNextAI(room);
+      return;
+    }
+
     broadcastRoomUpdate(room);
     broadcastRoomList();
   });
@@ -765,8 +780,12 @@ io.on('connection', (socket) => {
       if (tk !== user.token) existing.push({ token: tk, name: info.name, muted: !!info.muted });
     }
     room.voicePeers.set(user.token, { name: user.name, muted: false });
-    socket.emit('voice-peers', { peers: existing });
-    socket.to(room.code).emit('voice-join', { fromToken: user.token, fromName: user.name });
+    socket.emit('voice-peers', { peers: existing, hostToken: room.hostToken });
+    socket.to(room.code).emit('voice-join', {
+      fromToken: user.token,
+      fromName: user.name,
+      hostToken: room.hostToken
+    });
   });
 
   socket.on('voice-leave', () => {
@@ -841,10 +860,12 @@ io.on('connection', (socket) => {
     const code = tokenToRoom.get(user.token);
     const room = code ? rooms.get(code) : null;
     if (!room) return;
+    const active = payload.active !== undefined ? !!payload.active : !!payload.shaking;
     socket.to(room.code).emit('player-shaking', {
       fromToken: user.token,
       fromName: user.name,
-      shaking: !!payload.shaking
+      active,
+      shaking: active
     });
   });
 
