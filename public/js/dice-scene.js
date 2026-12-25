@@ -1,10 +1,10 @@
 (function () {
-  // Enlarged collector proportions: 5 oversized dice (0.96) & bone-china cup
+  // Enlarged collector proportions: 5 oversized dice (0.96) & strict 1:1:1 rounded-cube bone-china cup
   const DIE_SIZE = 0.96;
   const DIE_HALF = DIE_SIZE / 2;
-  const CUP_W = 3.36;
-  const CUP_H = 2.90;
-  const CUP_D = 3.36;
+  const CUP_W = 3.16;
+  const CUP_H = 3.16;
+  const CUP_D = 3.16;
 
   // Inner safe cavity constraint: closedPos radius strictly inside cup wall - die diagonal half - margin
   const CLOSED_MAX_R = 0.40;
@@ -238,26 +238,26 @@
     return pts;
   }
 
-  // Single watertight one-piece porcelain cup (outer body + lush 180° rounded rim bevel + smooth rounded inner ceramic cavity)
+  // Single watertight one-piece 1:1:1 rounded-cube porcelain cup (plump outer corners + 180° rounded rim bevel + matching ceramic inner cavity)
   function createSeamlessHollowCupGeometry(width, height, depth) {
     const THREE = window.THREE;
-    const hwOut = width * 0.5;          // 1.68
+    const hwOut = width * 0.5;          // 1.58 (strict 1:1:1 with height = 3.16)
     const yBot = -0.03;                 // grounded contact on velvet
-    const yTop = height - 0.03;         // 2.87
-    const rTop = 0.50;
-    const crOut = 0.52;
+    const yTop = height - 0.03;         // 3.13 (yTop - yBot === 3.16 === width === depth)
+    const rTop = 0.56;                  // plump chubby rounded top shoulder
+    const crOut = 0.62;                 // plump rounded vertical corners (~20% of side)
 
-    const wallThick = width * 0.113;    // ~0.38m (~11.3% wall thickness)
-    const hwIn = hwOut - wallThick;     // ~1.30m
-    const crIn = 0.46;                  // generous smooth rounded inner corners (zero harsh square seams)
-    const rLip = wallThick * 0.5;       // ~0.19m semicircular rounded mouth bevel
+    const wallThick = width * 0.112;    // ~0.354m (~11.2% wall thickness)
+    const hwIn = hwOut - wallThick;     // ~1.226m
+    const crIn = 0.48;                  // generous smooth rounded inner corners (zero harsh square seams)
+    const rLip = wallThick * 0.5;       // ~0.177m semicircular rounded mouth bevel
     const hwMid = (hwOut + hwIn) * 0.5;
-    const yLipCenter = yBot + rLip;     // ~0.16m
+    const yLipCenter = yBot + rLip;     // ~0.147m
 
-    // Keep inner ceiling at 1.90m (well above 0.96m dice, and 0.14m below embedded top card roots at 2.04m -> zero poke-through!)
-    const yInnerTop = 1.90;
-    const rCeil = 0.40;
-    const yCeilStart = yInnerTop - rCeil; // 1.50m
+    // Inner ceiling at 2.10m (1:1 rounded-cube cavity proportions, 0.14m below embedded card roots at 2.24m -> zero poke-through!)
+    const yInnerTop = height - 1.06;    // 2.10m
+    const rCeil = 0.42;
+    const yCeilStart = yInnerTop - rCeil;
     const hwInTop = hwIn - 0.06;          // gentle ceramic slip-cast draft taper
 
     const segsSide = 6;
@@ -1261,13 +1261,13 @@
         transparent: true,
         depthWrite: false
       });
-      this.cupShadow = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 4.9), cupShadowMat);
+      this.cupShadow = new THREE.Mesh(new THREE.PlaneGeometry(4.95, 4.95), cupShadowMat);
       this.cupShadow.rotation.x = -Math.PI / 2;
       this.cupShadow.position.y = 0.01;
       this.scene.add(this.cupShadow);
 
       this.oppCupShadow = new THREE.Mesh(
-        new THREE.PlaneGeometry(5.2, 4.9),
+        new THREE.PlaneGeometry(4.95, 4.95),
         cupShadowMat.clone()
       );
       this.oppCupShadow.rotation.x = -Math.PI / 2;
@@ -1450,7 +1450,7 @@
           depthWrite: false
         })
       );
-      triShadow.position.set(-0.02, CUP_H * 0.54, CUP_D / 2 + 0.003);
+      triShadow.position.set(-0.02, CUP_H * 0.53, CUP_D / 2 + 0.003);
       this.cupBody.add(triShadow);
 
       // Front face (+Z): coral-orange 3D triangle with champagne-gold rim + engraved「来一局」gold plaque
@@ -1464,7 +1464,7 @@
         bevelSegments: 5
       });
       const goldTri = new THREE.Mesh(goldTriGeo, goldMat);
-      goldTri.position.set(-0.08, CUP_H * 0.58, CUP_D / 2 - 0.045);
+      goldTri.position.set(-0.08, CUP_H * 0.56, CUP_D / 2 - 0.045);
       goldTri.castShadow = true;
       goldTri.receiveShadow = true;
       this.cupBody.add(goldTri);
@@ -1479,21 +1479,21 @@
         bevelSegments: 5
       });
       const coralTri = new THREE.Mesh(coralTriGeo, coralMat);
-      coralTri.position.set(-0.08, CUP_H * 0.58, CUP_D / 2 - 0.015);
+      coralTri.position.set(-0.08, CUP_H * 0.56, CUP_D / 2 - 0.015);
       coralTri.castShadow = true;
       coralTri.receiveShadow = true;
       this.cupBody.add(coralTri);
 
       // Soft contact shadow directly behind the front plaque
       const plaqueShadow = new THREE.Mesh(
-        new THREE.PlaneGeometry(1.78, 0.72),
+        new THREE.PlaneGeometry(1.68, 0.68),
         new THREE.MeshBasicMaterial({
           map: makeShadowDiscTexture(0.45),
           transparent: true,
           depthWrite: false
         })
       );
-      plaqueShadow.position.set(0, CUP_H * 0.21, CUP_D / 2 + 0.004);
+      plaqueShadow.position.set(0, CUP_H * 0.215, CUP_D / 2 + 0.004);
       this.cupBody.add(plaqueShadow);
 
       // Front champagne-gold metallic plaque engraved with「来一局」
@@ -1507,13 +1507,13 @@
         envMapIntensity: 1.05
       });
       const plaqueMats = [goldMat, goldMat, goldMat, goldMat, plaqueFrontMat, goldMat];
-      const plaqueMesh = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.54, 0.07), plaqueMats);
-      plaqueMesh.position.set(0, CUP_H * 0.22, CUP_D / 2 - 0.01);
+      const plaqueMesh = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.52, 0.07), plaqueMats);
+      plaqueMesh.position.set(0, CUP_H * 0.225, CUP_D / 2 - 0.01);
       plaqueMesh.castShadow = true;
       plaqueMesh.receiveShadow = true;
       this.cupBody.add(plaqueMesh);
 
-      // Right face (+X): 3 clean deep-navy concave dots with concave rim AO discs
+      // Right face (+X): 3 clean deep-navy concave dots arranged along a balanced 45° diagonal on the 1:1 square side
       const dotAoMat = new THREE.MeshBasicMaterial({
         map: makeShadowDiscTexture(0.55),
         transparent: true,
@@ -1521,9 +1521,9 @@
       });
       const dotAoGeo = new THREE.PlaneGeometry(0.62, 0.62);
       const dotSpecs = [
-        [0.56, CUP_H * 0.72],
+        [0.63, CUP_H * 0.70],
         [0.0, CUP_H * 0.50],
-        [-0.56, CUP_H * 0.28]
+        [-0.63, CUP_H * 0.30]
       ];
       dotSpecs.forEach(([dz, dy]) => {
         const dotAo = new THREE.Mesh(dotAoGeo, dotAoMat);
@@ -1538,7 +1538,7 @@
         this.cupBody.add(dot);
       });
 
-      // Top face (+Y): 3 LatheGeometry glossy pawns (center coral-orange, sides midnight navy)
+      // Top face (+Y): 3 LatheGeometry glossy pawns (center coral-orange, sides midnight navy) seated inside flat top roof
       const pawnProfile = [
         new THREE.Vector2(0.0, 0.0),
         new THREE.Vector2(0.36, 0.0),
@@ -1562,12 +1562,13 @@
       });
 
       const pawnSpecs = [
-        { x: -0.76, z: -0.04, mat: navyMat, s: 1.0 },
-        { x: 0.0, z: 0.36, mat: coralMat, s: 1.12 },
-        { x: 0.76, z: -0.04, mat: navyMat, s: 1.0 }
+        { x: -0.65, z: -0.04, mat: navyMat, s: 0.96 },
+        { x: 0.0, z: 0.32, mat: coralMat, s: 1.08 },
+        { x: 0.65, z: -0.04, mat: navyMat, s: 0.96 }
       ];
       pawnSpecs.forEach((p) => {
         const well = new THREE.Mesh(wellGeo, wellMat);
+        well.scale.setScalar(p.s);
         well.rotation.x = -Math.PI / 2;
         well.position.set(p.x, CUP_H - 0.032, p.z);
         this.cupBody.add(well);
@@ -1652,13 +1653,13 @@
         backFace.position.z = -0.025;
         group.add(backFace);
 
-        group.position.set(x, CUP_H + 0.40, -0.82);
+        group.position.set(x, CUP_H + 0.34, -0.76);
         group.rotation.set(-0.08, rotY, rotZ);
         return group;
       };
 
-      this.cupBody.add(makeCard(false, -0.92, 0.29, 0.18));
-      this.cupBody.add(makeCard(true, 0.92, -0.29, -0.18));
+      this.cupBody.add(makeCard(false, -0.86, 0.29, 0.18));
+      this.cupBody.add(makeCard(true, 0.86, -0.29, -0.18));
 
       // Opponent porcelain cup (cloned with rear-rim hinge hierarchy + subtle navy triangle & champagne-gold center pawn)
       this.oppCupPivot = this.cupPivot.clone(true);
@@ -1923,7 +1924,7 @@
       const pitch = lerp(0.49, 0.84, camOpen) + idleBreathPitch;
 
       const lookX = lerp(0, 0.55, this.smoothDualReveal);
-      const lookY = lerp(1.52, 0.60, camOpen);
+      const lookY = lerp(1.56, 0.60, camOpen);
       const lookZ = lerp(0.0, isDualRev ? -0.55 : -0.18, camOpen);
 
       this.camLookAt.set(lookX, lookY, lookZ);
@@ -1945,9 +1946,9 @@
       const hingeRotX = -tiltAngle;
       const hingeRotZ = -this.smoothTilt * 0.18 * Math.min(1, openT * 2.2) - camOpen * 0.035;
 
-      // Rear rim stays planted on tabletop (y=0), sliding smoothly back 0.52m so zero dice/table clipping
+      // Rear rim stays planted on tabletop (y=0), sliding smoothly back 0.58m so zero dice/table clipping
       this.cupHinge.position.y = Math.abs(Math.sin(hingeRotZ)) * (CUP_W * 0.46);
-      this.cupHinge.position.z = -CUP_D * 0.5 - camOpen * 0.52;
+      this.cupHinge.position.z = -CUP_D * 0.5 - camOpen * 0.58;
       this.cupHinge.rotation.set(hingeRotX, 0, hingeRotZ);
 
       const sx = this.shakeAmp > 0 ? Math.sin(this.time * 48) * this.shakeAmp * 0.36 : 0;
@@ -2017,7 +2018,7 @@
           const ohRotX = -oppOpen * 1.0472;
           const ohRotZ = -oppOpen * 0.035;
           this.oppCupHinge.position.y = Math.abs(Math.sin(ohRotZ)) * (CUP_W * 0.46);
-          this.oppCupHinge.position.z = -CUP_D * 0.5 - oppOpen * 0.46;
+          this.oppCupHinge.position.z = -CUP_D * 0.5 - oppOpen * 0.50;
           this.oppCupHinge.rotation.set(ohRotX, 0, ohRotZ);
         }
 
