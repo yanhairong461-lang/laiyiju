@@ -204,166 +204,272 @@
     return geom;
   }
 
-  function createOpenCupShellGeometry(width, height, depth, rSide, rBot, segments) {
-    const THREE = window.THREE;
-    const segs = Math.max(8, segments || 16);
-    const geom = new THREE.BoxGeometry(width, height, depth, segs, segs, segs);
-    const pos = geom.attributes.position;
-    const hw = width / 2;
-    const hh = height / 2;
-    const hd = depth / 2;
-    const rs = Math.min(rSide, hw, hh, hd);
-    const rb = Math.min(rBot, rs * 0.85);
-    const ix = hw - rs;
-    const iyTop = hh - rs;
-    const iyBot = -hh + rb;
-    const iz = hd - rs;
-    const v = new THREE.Vector3();
-    const clamped = new THREE.Vector3();
-
-    for (let i = 0; i < pos.count; i++) {
-      v.fromBufferAttribute(pos, i);
-      if (v.y >= -hh + rs) {
-        clamped.set(clamp(v.x, -ix, ix), Math.min(v.y, iyTop), clamp(v.z, -iz, iz));
-        v.sub(clamped);
-        const len = v.length();
-        if (len > 0.0001) {
-          v.multiplyScalar(rs / len).add(clamped);
-          pos.setXYZ(i, v.x, v.y, v.z);
-        }
-      } else {
-        const cx = clamp(v.x, -ix, ix);
-        const cz = clamp(v.z, -iz, iz);
-        const dx = v.x - cx;
-        const dz = v.z - cz;
-        const dXZ = Math.hypot(dx, dz);
-        let hx = v.x;
-        let hz = v.z;
-        let nx = 0;
-        let nz = 0;
-        if (dXZ > 0.0001) {
-          nx = dx / dXZ;
-          nz = dz / dXZ;
-          if (dXZ > rs * 0.999 || Math.abs(v.x) >= hw - 0.001 || Math.abs(v.z) >= hd - 0.001) {
-            hx = cx + nx * rs;
-            hz = cz + nz * rs;
-          }
-        } else {
-          if (Math.abs(v.x) >= Math.abs(v.z)) nx = v.x >= 0 ? 1 : -1;
-          else nz = v.z >= 0 ? 1 : -1;
-        }
-        let py = v.y;
-        if (py < iyBot) {
-          const dy = clamp(py - iyBot, -rb, 0);
-          const inset = rb - Math.sqrt(Math.max(0, rb * rb - dy * dy));
-          hx -= nx * inset;
-          hz -= nz * inset;
-        }
-        pos.setXYZ(i, hx, py, hz);
-      }
-    }
-
-    // Strip Group 3 (-Y bottom face) completely so bottom is 100% open & hollow
-    if (geom.index && Array.isArray(geom.groups) && geom.groups.length >= 6) {
-      const srcIdx = geom.index.array;
-      const kept = [];
-      for (let g = 0; g < geom.groups.length; g++) {
-        const grp = geom.groups[g];
-        if (grp.materialIndex === 3) continue;
-        const end = grp.start + grp.count;
-        for (let k = grp.start; k < end; k++) kept.push(srcIdx[k]);
-      }
-      geom.clearGroups();
-      geom.setIndex(kept);
-    }
-    geom.computeVertexNormals();
-    return geom;
-  }
-
-  function sampleRoundedRectPerimeter(halfW, halfD, radius, cornerSegs) {
-    const segs = Math.max(4, cornerSegs || 12);
-    const r = Math.min(radius, halfW * 0.9, halfD * 0.9);
-    const cx = halfW - r;
-    const cz = halfD - r;
-    const centers = [
-      [cx, cz, 0],
-      [-cx, cz, Math.PI * 0.5],
-      [-cx, -cz, Math.PI],
-      [cx, -cz, Math.PI * 1.5]
-    ];
+  function buildRoundedSquareRing(halfW, cornerR, segsSide, segsCorner) {
+    const hw = Math.max(0.0005, halfW);
+    const cr = clamp(cornerR, 0, hw);
+    const flat = Math.max(0, hw - cr);
+    const ns = Math.max(2, segsSide || 6);
+    const nc = Math.max(4, segsCorner || 10);
     const pts = [];
-    for (let c = 0; c < 4; c++) {
-      const [ox, oz, a0] = centers[c];
-      for (let s = 0; s <= segs; s++) {
-        if (c > 0 && s === 0) continue;
-        const a = a0 + (s / segs) * (Math.PI * 0.5);
-        pts.push([ox + Math.cos(a) * r, oz + Math.sin(a) * r]);
+
+    const pushEdge = (x0, z0, x1, z1, nx, nz) => {
+      for (let s = 0; s < ns; s++) {
+        const t = s / ns;
+        pts.push({ x: lerp(x0, x1, t), z: lerp(z0, z1, t), nx, nz });
       }
-    }
-    if (pts.length > 1) pts.pop();
+    };
+    const pushArc = (ox, oz, a0) => {
+      for (let s = 0; s < nc; s++) {
+        const a = a0 + (s / nc) * (Math.PI * 0.5);
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        pts.push({ x: ox + ca * cr, z: oz + sa * cr, nx: ca, nz: sa });
+      }
+    };
+
+    pushEdge(hw, -flat, hw, flat, 1, 0);
+    pushArc(flat, flat, 0);
+    pushEdge(flat, hw, -flat, hw, 0, 1);
+    pushArc(-flat, flat, Math.PI * 0.5);
+    pushEdge(-hw, flat, -hw, -flat, -1, 0);
+    pushArc(-flat, -flat, Math.PI);
+    pushEdge(-flat, -hw, flat, -hw, 0, -1);
+    pushArc(flat, -flat, Math.PI * 1.5);
     return pts;
   }
 
-  function createHollowCavityGeometry(halfW, halfD, radius, yBottom, yTop, topScale) {
+  // Single watertight one-piece porcelain cup (outer body + lush 180° rounded rim bevel + smooth rounded inner ceramic cavity)
+  function createSeamlessHollowCupGeometry(width, height, depth) {
     const THREE = window.THREE;
-    const ringPts = sampleRoundedRectPerimeter(halfW, halfD, radius, 12);
-    const n = ringPts.length;
-    const rings = 8;
+    const hwOut = width * 0.5;          // 1.68
+    const yBot = -0.03;                 // grounded contact on velvet
+    const yTop = height - 0.03;         // 2.87
+    const rTop = 0.50;
+    const crOut = 0.52;
+
+    const wallThick = width * 0.113;    // ~0.38m (~11.3% wall thickness)
+    const hwIn = hwOut - wallThick;     // ~1.30m
+    const crIn = 0.46;                  // generous smooth rounded inner corners (zero harsh square seams)
+    const rLip = wallThick * 0.5;       // ~0.19m semicircular rounded mouth bevel
+    const hwMid = (hwOut + hwIn) * 0.5;
+    const yLipCenter = yBot + rLip;     // ~0.16m
+
+    // Keep inner ceiling at 1.90m (well above 0.96m dice, and 0.14m below embedded top card roots at 2.04m -> zero poke-through!)
+    const yInnerTop = 1.90;
+    const rCeil = 0.40;
+    const yCeilStart = yInnerTop - rCeil; // 1.50m
+    const hwInTop = hwIn - 0.06;          // gentle ceramic slip-cast draft taper
+
+    const segsSide = 6;
+    const segsCorner = 10;
+    const stations = [];
+
+    // 1) Outer top flat roof rings (center apex added separately)
+    const roofHw = hwOut - rTop;
+    const roofCr = Math.min(roofHw, 0.30);
+    [0.34, 0.68, 1.0].forEach((sc) => {
+      stations.push({ hw: roofHw * sc, cr: roofCr * sc, y: yTop, nr: 0, ny: 1, part: 'outer', depthT: 0 });
+    });
+
+    // 2) Outer top rounded shoulder
+    const nTop = 10;
+    for (let j = 1; j <= nTop; j++) {
+      const th = (j / nTop) * (Math.PI * 0.5);
+      const st = Math.sin(th);
+      const ct = Math.cos(th);
+      stations.push({
+        hw: roofHw + rTop * st,
+        cr: lerp(roofCr, crOut, st),
+        y: (yTop - rTop) + rTop * ct,
+        nr: st,
+        ny: ct,
+        part: 'outer',
+        depthT: 0
+      });
+    }
+
+    // 3) Outer vertical porcelain wall
+    const nOutWall = 7;
+    const yShoulderBot = yTop - rTop;
+    for (let j = 1; j <= nOutWall; j++) {
+      const t = j / nOutWall;
+      stations.push({
+        hw: hwOut,
+        cr: crOut,
+        y: lerp(yShoulderBot, yLipCenter, t),
+        nr: 1,
+        ny: 0,
+        part: 'outer',
+        depthT: 0
+      });
+    }
+
+    // 4) Lush 180° semicircular bottom mouth rim bevel (seamless outer -> inner wrap)
+    const nLip = 14;
+    for (let j = 1; j <= nLip; j++) {
+      const phi = (j / nLip) * Math.PI;
+      const cp = Math.cos(phi);
+      const sp = Math.sin(phi);
+      const blend = (1 - cp) * 0.5;
+      stations.push({
+        hw: hwMid + rLip * cp,
+        cr: lerp(crOut, crIn, blend),
+        y: yLipCenter - rLip * sp,
+        nr: cp,
+        ny: -sp,
+        part: phi < Math.PI * 0.45 ? 'outerLip' : 'innerLip',
+        lipBlend: blend,
+        depthT: 0
+      });
+    }
+
+    // 5) Smooth rounded inner porcelain wall
+    const nInWall = 7;
+    const dHw = hwInTop - hwIn;
+    const dY = yCeilStart - yLipCenter;
+    const inLen = Math.hypot(dY, dHw);
+    const inNr = -dY / inLen;
+    const inNy = dHw / inLen; // slight negative Y normal component from draft taper
+    for (let j = 1; j <= nInWall; j++) {
+      const t = j / nInWall;
+      const yy = lerp(yLipCenter, yCeilStart, t);
+      stations.push({
+        hw: lerp(hwIn, hwInTop, t),
+        cr: lerp(crIn, crIn + 0.04, t),
+        y: yy,
+        nr: inNr,
+        ny: inNy,
+        part: 'inner',
+        depthT: clamp((yy - yLipCenter) / (yInnerTop - yLipCenter), 0, 1)
+      });
+    }
+
+    // 6) Smooth rounded inner ceiling dome fillet
+    const nCeil = 9;
+    const ceilInnerHw = hwInTop - rCeil;
+    for (let j = 1; j <= nCeil; j++) {
+      const psi = (j / nCeil) * (Math.PI * 0.5);
+      const cp = Math.cos(psi);
+      const sp = Math.sin(psi);
+      const yy = yCeilStart + rCeil * sp;
+      stations.push({
+        hw: ceilInnerHw + rCeil * cp,
+        cr: lerp(crIn + 0.04, Math.min(ceilInnerHw + rCeil * cp, 0.54), sp),
+        y: yy,
+        nr: -cp,
+        ny: -sp,
+        part: 'inner',
+        depthT: clamp((yy - yLipCenter) / (yInnerTop - yLipCenter), 0, 1)
+      });
+    }
+
+    // 7) Inner ceiling cap rings (center apex added separately)
+    const capCr = Math.min(ceilInnerHw, 0.50);
+    [0.66, 0.32].forEach((sc) => {
+      stations.push({
+        hw: ceilInnerHw * sc,
+        cr: capCr * sc,
+        y: yInnerTop,
+        nr: 0,
+        ny: -1,
+        part: 'inner',
+        depthT: 1
+      });
+    });
+
     const positions = [];
+    const normals = [];
     const colors = [];
-    const uvs = [];
     const indices = [];
 
-    for (let r = 0; r <= rings; r++) {
-      const t = r / rings;
-      const y = lerp(yBottom, yTop, t);
-      const sc = lerp(1.0, topScale || 0.93, t * t);
-      // Smooth interior AO shadow gradient: soft dark navy-slate near mouth -> deep pitch abyss inside
-      const shade = Math.pow(1 - t, 1.85);
-      const baseR = lerp(0.005, 0.042, shade);
-      const baseG = lerp(0.009, 0.068, shade);
-      const baseB = lerp(0.022, 0.138, shade);
+    const pushVertex = (x, y, z, nx, ny, nz, st) => {
+      positions.push(x, y, z);
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      normals.push(nx / nLen, ny / nLen, nz / nLen);
 
-      for (let i = 0; i <= n; i++) {
-        const [px, pz] = ringPts[i % n];
-        const cornerFactor = clamp((Math.hypot(px, pz) - Math.min(halfW, halfD)) / (radius * 0.6), 0, 1);
-        const ao = 1 - cornerFactor * 0.25;
-        positions.push(px * sc, y, pz * sc);
-        colors.push(baseR * ao, baseG * ao, baseB * ao);
-        uvs.push((i / n) * 4.0, t * 1.8);
+      let r = 1.0, g = 1.0, b = 1.0;
+      if (st.part === 'outer' || st.part === 'outerLip') {
+        // Exterior grounded velvet skirt & soft right-side studio shading
+        const skirtFade = st.part === 'outerLip' ? (1 - st.lipBlend * 1.4) : 1.0;
+        if (y < height * 0.32 && skirtFade > 0) {
+          const t = clamp((height * 0.32 - y) / (height * 0.32), 0, 1) * clamp(skirtFade, 0, 1);
+          const s = t * t * (3 - 2 * t);
+          r = lerp(1.0, 0.62, s);
+          g = lerp(1.0, 0.64, s);
+          b = lerp(1.0, 0.70, s);
+        }
+        if (x > 0) {
+          const sx = clamp(x / hwOut, 0, 1);
+          const s = sx * sx * (3 - 2 * sx);
+          r *= lerp(1.0, 0.74, s);
+          g *= lerp(1.0, 0.75, s);
+          b *= lerp(1.0, 0.79, s);
+        }
+      } else {
+        // Unified warm-white bone-china interior: NO black/grey/blue paint, only gentle natural ceramic ambient falloff
+        const d = st.depthT || 0;
+        const soft = d * d * (3 - 2 * d);
+        const atten = lerp(0.98, 0.85, soft);
+        r = atten;
+        g = atten * 0.992;
+        b = atten * 0.982;
+      }
+      colors.push(r, g, b);
+    };
+
+    // Vertex 0: Outer top roof center apex
+    pushVertex(0, yTop, 0, 0, 1, 0, { part: 'outer', depthT: 0 });
+
+    let ringN = 0;
+    const ringStarts = [];
+    for (let s = 0; s < stations.length; s++) {
+      const st = stations[s];
+      const ring = buildRoundedSquareRing(st.hw, st.cr, segsSide, segsCorner);
+      if (s === 0) ringN = ring.length;
+      ringStarts.push(positions.length / 3);
+      for (let k = 0; k < ringN; k++) {
+        const pt = ring[k];
+        pushVertex(pt.x, st.y, pt.z, st.nr * pt.nx, st.ny, st.nr * pt.nz, st);
       }
     }
 
-    const stride = n + 1;
-    for (let r = 0; r < rings; r++) {
-      for (let i = 0; i < n; i++) {
-        const a = r * stride + i;
-        const b = a + 1;
-        const c = (r + 1) * stride + i;
-        const d = c + 1;
-        // Inward-facing winding (plus DoubleSide material as ironclad backface protection)
-        indices.push(a, c, b, b, c, d);
+    // Final vertex: Inner ceiling center apex
+    const ceilApexIdx = positions.length / 3;
+    pushVertex(0, yInnerTop, 0, 0, -1, 0, { part: 'inner', depthT: 1 });
+
+    // Top roof fan (CCW outward +Y)
+    const firstRing = ringStarts[0];
+    for (let k = 0; k < ringN; k++) {
+      const kNext = (k + 1) % ringN;
+      indices.push(0, firstRing + kNext, firstRing + k);
+    }
+
+    // Quad strips across all profile stations (exact CCW front-face winding on both exterior & interior!)
+    for (let s = 0; s < stations.length - 1; s++) {
+      const r0 = ringStarts[s];
+      const r1 = ringStarts[s + 1];
+      for (let k = 0; k < ringN; k++) {
+        const kNext = (k + 1) % ringN;
+        const a = r0 + k;
+        const b = r0 + kNext;
+        const c = r1 + k;
+        const d = r1 + kNext;
+        indices.push(a, b, c, b, d, c);
       }
     }
 
-    // Recessed inner ceiling cap at yTop facing downward (-Y)
-    const centerIdx = positions.length / 3;
-    positions.push(0, yTop, 0);
-    colors.push(0.004, 0.007, 0.017);
-    uvs.push(0.5, 0.5);
-    const topRingStart = rings * stride;
-    for (let i = 0; i < n; i++) {
-      const p0 = topRingStart + i;
-      const p1 = topRingStart + i + 1;
-      indices.push(centerIdx, p1, p0);
+    // Inner ceiling fan (CCW downward -Y out of the open mouth)
+    const lastRing = ringStarts[stations.length - 1];
+    for (let k = 0; k < ringN; k++) {
+      const kNext = (k + 1) % ringN;
+      indices.push(ceilApexIdx, lastRing + k, lastRing + kNext);
     }
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(normals), 3));
     geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colors), 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
     geo.setIndex(indices);
-    geo.computeVertexNormals();
     return geo;
   }
 
@@ -1326,93 +1432,14 @@
 
       const goldMat = this.goldMat;
 
-      // Main open-bottom rounded porcelain shell (Group 3 -Y stripped) with baked structural AO vertex colors
-      const cupGeom = createOpenCupShellGeometry(CUP_W, CUP_H, CUP_D, 0.52, 0.22, 16);
-      const cupPos = cupGeom.attributes.position;
-      const cupColors = new Float32Array(cupPos.count * 3);
-      for (let i = 0; i < cupPos.count; i++) {
-        const vx = cupPos.getX(i);
-        const vy = cupPos.getY(i);
-        let r = 1.0, g = 1.0, b = 1.0;
-
-        // Bottom skirt velvet occlusion: smoothly darken below y < -CUP_H * 0.18
-        if (vy < -CUP_H * 0.18) {
-          const t = clamp((-CUP_H * 0.18 - vy) / (CUP_H * 0.32), 0, 1);
-          const s = t * t * (3 - 2 * t);
-          r = lerp(1.0, 0.54, s);
-          g = lerp(1.0, 0.57, s);
-          b = lerp(1.0, 0.65, s);
-        }
-
-        // Reference-matched shadow side across right half (+X): smooth cool warm-taupe shade
-        if (vx > 0) {
-          const sx = clamp(vx / (CUP_W * 0.5), 0, 1);
-          const s = sx * sx * (3 - 2 * sx);
-          r *= lerp(1.0, 0.72, s);
-          g *= lerp(1.0, 0.73, s);
-          b *= lerp(1.0, 0.77, s);
-        }
-
-        cupColors[i * 3] = r;
-        cupColors[i * 3 + 1] = g;
-        cupColors[i * 3 + 2] = b;
-      }
-      cupGeom.setAttribute('color', new THREE.BufferAttribute(cupColors, 3));
-
+      // Single one-piece monolithic warm-white bone-china cup (seamless outer shell + rounded rim bevel + matching ceramic inner cavity)
+      const cupGeom = createSeamlessHollowCupGeometry(CUP_W, CUP_H, CUP_D);
       const cupBodyMat = ceramicMat.clone();
       cupBodyMat.vertexColors = true;
       const cupMesh = new THREE.Mesh(cupGeom, cupBodyMat);
-      cupMesh.position.y = CUP_H / 2 - 0.03;
       cupMesh.castShadow = true;
       cupMesh.receiveShadow = true;
       this.cupBody.add(cupMesh);
-
-      // Thick (~11.5% width) rounded-square porcelain cup wall rim frame around the open bottom mouth
-      const buildRectShapePath = (Ctor, hw, hd, r, reverse) => {
-        const path = new Ctor();
-        const pts = sampleRoundedRectPerimeter(hw, hd, r, 10);
-        if (reverse) pts.reverse();
-        for (let i = 0; i < pts.length; i++) {
-          if (i === 0) path.moveTo(pts[i][0], pts[i][1]);
-          else path.lineTo(pts[i][0], pts[i][1]);
-        }
-        path.closePath();
-        return path;
-      };
-      const rimShape = buildRectShapePath(THREE.Shape, 1.485, 1.485, 0.32, false);
-      const rimHole = buildRectShapePath(THREE.Path, 1.29, 1.29, 0.27, true);
-      rimShape.holes.push(rimHole);
-      const rimFrameGeo = new THREE.ExtrudeGeometry(rimShape, {
-        depth: 0.16,
-        bevelEnabled: true,
-        bevelThickness: 0.024,
-        bevelSize: 0.022,
-        bevelSegments: 3
-      });
-      const rimFrameMat = ceramicMat.clone();
-      rimFrameMat.color = new THREE.Color(0xc8beaf).convertSRGBToLinear();
-      const rimFrameMesh = new THREE.Mesh(rimFrameGeo, rimFrameMat);
-      rimFrameMesh.rotation.x = -Math.PI / 2;
-      rimFrameMesh.position.y = -0.015;
-      rimFrameMesh.castShadow = true;
-      rimFrameMesh.receiveShadow = true;
-      this.cupBody.add(rimFrameMesh);
-
-      // True 3D recessed dark navy-charcoal velvet inner cavity (2.37m deep, AO shaded, DoubleSide anti-cull)
-      const cavityGeo = createHollowCavityGeometry(1.298, 1.298, 0.27, 0.11, CUP_H - 0.42, 0.93);
-      const cavityMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        vertexColors: true,
-        bumpMap: this.velvetBump || null,
-        bumpScale: 0.016,
-        roughness: 0.95,
-        metalness: 0.0,
-        envMapIntensity: 0.08,
-        side: THREE.DoubleSide
-      });
-      const cavityMesh = new THREE.Mesh(cavityGeo, cavityMat);
-      cavityMesh.receiveShadow = true;
-      this.cupBody.add(cavityMesh);
 
       // Soft recessed drop shadow behind the front coral triangle
       const triShadow = new THREE.Mesh(
