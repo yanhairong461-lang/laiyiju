@@ -86,7 +86,7 @@ html, body {
 /* ====== 极简右侧偷看虚线弧 ====== */
 .peek-guide {
   position: absolute;
-  left: 78%;
+  left: 72%;
   top: 46%;
   width: 56px;
   height: 122px;
@@ -116,7 +116,7 @@ html, body {
 
 .peek-pct {
   position: absolute;
-  left: 34px;
+  left: 26px;
   top: 44%;
   transform: translateY(-50%);
   font-size: 13px;

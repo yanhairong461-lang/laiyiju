@@ -204,6 +204,169 @@
     return geom;
   }
 
+  function createOpenCupShellGeometry(width, height, depth, rSide, rBot, segments) {
+    const THREE = window.THREE;
+    const segs = Math.max(8, segments || 16);
+    const geom = new THREE.BoxGeometry(width, height, depth, segs, segs, segs);
+    const pos = geom.attributes.position;
+    const hw = width / 2;
+    const hh = height / 2;
+    const hd = depth / 2;
+    const rs = Math.min(rSide, hw, hh, hd);
+    const rb = Math.min(rBot, rs * 0.85);
+    const ix = hw - rs;
+    const iyTop = hh - rs;
+    const iyBot = -hh + rb;
+    const iz = hd - rs;
+    const v = new THREE.Vector3();
+    const clamped = new THREE.Vector3();
+
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i);
+      if (v.y >= -hh + rs) {
+        clamped.set(clamp(v.x, -ix, ix), Math.min(v.y, iyTop), clamp(v.z, -iz, iz));
+        v.sub(clamped);
+        const len = v.length();
+        if (len > 0.0001) {
+          v.multiplyScalar(rs / len).add(clamped);
+          pos.setXYZ(i, v.x, v.y, v.z);
+        }
+      } else {
+        const cx = clamp(v.x, -ix, ix);
+        const cz = clamp(v.z, -iz, iz);
+        const dx = v.x - cx;
+        const dz = v.z - cz;
+        const dXZ = Math.hypot(dx, dz);
+        let hx = v.x;
+        let hz = v.z;
+        let nx = 0;
+        let nz = 0;
+        if (dXZ > 0.0001) {
+          nx = dx / dXZ;
+          nz = dz / dXZ;
+          if (dXZ > rs * 0.999 || Math.abs(v.x) >= hw - 0.001 || Math.abs(v.z) >= hd - 0.001) {
+            hx = cx + nx * rs;
+            hz = cz + nz * rs;
+          }
+        } else {
+          if (Math.abs(v.x) >= Math.abs(v.z)) nx = v.x >= 0 ? 1 : -1;
+          else nz = v.z >= 0 ? 1 : -1;
+        }
+        let py = v.y;
+        if (py < iyBot) {
+          const dy = clamp(py - iyBot, -rb, 0);
+          const inset = rb - Math.sqrt(Math.max(0, rb * rb - dy * dy));
+          hx -= nx * inset;
+          hz -= nz * inset;
+        }
+        pos.setXYZ(i, hx, py, hz);
+      }
+    }
+
+    // Strip Group 3 (-Y bottom face) completely so bottom is 100% open & hollow
+    if (geom.index && Array.isArray(geom.groups) && geom.groups.length >= 6) {
+      const srcIdx = geom.index.array;
+      const kept = [];
+      for (let g = 0; g < geom.groups.length; g++) {
+        const grp = geom.groups[g];
+        if (grp.materialIndex === 3) continue;
+        const end = grp.start + grp.count;
+        for (let k = grp.start; k < end; k++) kept.push(srcIdx[k]);
+      }
+      geom.clearGroups();
+      geom.setIndex(kept);
+    }
+    geom.computeVertexNormals();
+    return geom;
+  }
+
+  function sampleRoundedRectPerimeter(halfW, halfD, radius, cornerSegs) {
+    const segs = Math.max(4, cornerSegs || 12);
+    const r = Math.min(radius, halfW * 0.9, halfD * 0.9);
+    const cx = halfW - r;
+    const cz = halfD - r;
+    const centers = [
+      [cx, cz, 0],
+      [-cx, cz, Math.PI * 0.5],
+      [-cx, -cz, Math.PI],
+      [cx, -cz, Math.PI * 1.5]
+    ];
+    const pts = [];
+    for (let c = 0; c < 4; c++) {
+      const [ox, oz, a0] = centers[c];
+      for (let s = 0; s <= segs; s++) {
+        if (c > 0 && s === 0) continue;
+        const a = a0 + (s / segs) * (Math.PI * 0.5);
+        pts.push([ox + Math.cos(a) * r, oz + Math.sin(a) * r]);
+      }
+    }
+    if (pts.length > 1) pts.pop();
+    return pts;
+  }
+
+  function createHollowCavityGeometry(halfW, halfD, radius, yBottom, yTop, topScale) {
+    const THREE = window.THREE;
+    const ringPts = sampleRoundedRectPerimeter(halfW, halfD, radius, 12);
+    const n = ringPts.length;
+    const rings = 8;
+    const positions = [];
+    const colors = [];
+    const uvs = [];
+    const indices = [];
+
+    for (let r = 0; r <= rings; r++) {
+      const t = r / rings;
+      const y = lerp(yBottom, yTop, t);
+      const sc = lerp(1.0, topScale || 0.93, t * t);
+      // Smooth interior AO shadow gradient: soft dark navy-slate near mouth -> deep pitch abyss inside
+      const shade = Math.pow(1 - t, 1.85);
+      const baseR = lerp(0.005, 0.042, shade);
+      const baseG = lerp(0.009, 0.068, shade);
+      const baseB = lerp(0.022, 0.138, shade);
+
+      for (let i = 0; i <= n; i++) {
+        const [px, pz] = ringPts[i % n];
+        const cornerFactor = clamp((Math.hypot(px, pz) - Math.min(halfW, halfD)) / (radius * 0.6), 0, 1);
+        const ao = 1 - cornerFactor * 0.25;
+        positions.push(px * sc, y, pz * sc);
+        colors.push(baseR * ao, baseG * ao, baseB * ao);
+        uvs.push((i / n) * 4.0, t * 1.8);
+      }
+    }
+
+    const stride = n + 1;
+    for (let r = 0; r < rings; r++) {
+      for (let i = 0; i < n; i++) {
+        const a = r * stride + i;
+        const b = a + 1;
+        const c = (r + 1) * stride + i;
+        const d = c + 1;
+        // Inward-facing winding (plus DoubleSide material as ironclad backface protection)
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+
+    // Recessed inner ceiling cap at yTop facing downward (-Y)
+    const centerIdx = positions.length / 3;
+    positions.push(0, yTop, 0);
+    colors.push(0.004, 0.007, 0.017);
+    uvs.push(0.5, 0.5);
+    const topRingStart = rings * stride;
+    for (let i = 0; i < n; i++) {
+      const p0 = topRingStart + i;
+      const p1 = topRingStart + i + 1;
+      indices.push(centerIdx, p1, p0);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colors), 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
   function makeRoundedTriangleShape(points, cornerRadius) {
     const THREE = window.THREE;
     const shape = new THREE.Shape();
@@ -922,6 +1085,7 @@
     buildTable() {
       const THREE = window.THREE;
       const { map: velvetMap, bumpMap: velvetBump } = makeVelvetTextures();
+      this.velvetBump = velvetBump;
       // Deep luxury royal-blue velvet tabletop
       const tableMat = new THREE.MeshPhysicalMaterial({
         map: velvetMap,
@@ -1162,8 +1326,8 @@
 
       const goldMat = this.goldMat;
 
-      // Main rounded porcelain cube body with baked structural AO vertex colors (grounded bottom skirt + shadow-side depth)
-      const cupGeom = createRoundedBoxGeometry(CUP_W, CUP_H, CUP_D, 0.52, 12);
+      // Main open-bottom rounded porcelain shell (Group 3 -Y stripped) with baked structural AO vertex colors
+      const cupGeom = createOpenCupShellGeometry(CUP_W, CUP_H, CUP_D, 0.52, 0.22, 16);
       const cupPos = cupGeom.attributes.position;
       const cupColors = new Float32Array(cupPos.count * 3);
       for (let i = 0; i < cupPos.count; i++) {
@@ -1198,43 +1362,57 @@
       const cupBodyMat = ceramicMat.clone();
       cupBodyMat.vertexColors = true;
       const cupMesh = new THREE.Mesh(cupGeom, cupBodyMat);
-      cupMesh.position.y = CUP_H / 2 - 0.04;
+      cupMesh.position.y = CUP_H / 2 - 0.03;
       cupMesh.castShadow = true;
       cupMesh.receiveShadow = true;
       this.cupBody.add(cupMesh);
 
-      // Deep dark hollow cup interior (radial pitch-dark #01040c -> #0a152e inner rim)
-      const hCanvas = document.createElement('canvas');
-      hCanvas.width = 256;
-      hCanvas.height = 256;
-      const hCtx = hCanvas.getContext('2d');
-      const hGrad = hCtx.createRadialGradient(128, 128, 18, 128, 128, 128);
-      hGrad.addColorStop(0.0, '#01040c');
-      hGrad.addColorStop(0.62, '#030918');
-      hGrad.addColorStop(1.0, '#0a152e');
-      hCtx.fillStyle = hGrad;
-      hCtx.fillRect(0, 0, 256, 256);
-      const hollowTex = new THREE.CanvasTexture(hCanvas);
-      hollowTex.encoding = THREE.sRGBEncoding;
+      // Thick (~11.5% width) rounded-square porcelain cup wall rim frame around the open bottom mouth
+      const buildRectShapePath = (Ctor, hw, hd, r, reverse) => {
+        const path = new Ctor();
+        const pts = sampleRoundedRectPerimeter(hw, hd, r, 10);
+        if (reverse) pts.reverse();
+        for (let i = 0; i < pts.length; i++) {
+          if (i === 0) path.moveTo(pts[i][0], pts[i][1]);
+          else path.lineTo(pts[i][0], pts[i][1]);
+        }
+        path.closePath();
+        return path;
+      };
+      const rimShape = buildRectShapePath(THREE.Shape, 1.485, 1.485, 0.32, false);
+      const rimHole = buildRectShapePath(THREE.Path, 1.29, 1.29, 0.27, true);
+      rimShape.holes.push(rimHole);
+      const rimFrameGeo = new THREE.ExtrudeGeometry(rimShape, {
+        depth: 0.16,
+        bevelEnabled: true,
+        bevelThickness: 0.024,
+        bevelSize: 0.022,
+        bevelSegments: 3
+      });
+      const rimFrameMat = ceramicMat.clone();
+      rimFrameMat.color = new THREE.Color(0xc8beaf).convertSRGBToLinear();
+      const rimFrameMesh = new THREE.Mesh(rimFrameGeo, rimFrameMat);
+      rimFrameMesh.rotation.x = -Math.PI / 2;
+      rimFrameMesh.position.y = -0.015;
+      rimFrameMesh.castShadow = true;
+      rimFrameMesh.receiveShadow = true;
+      this.cupBody.add(rimFrameMesh);
 
-      const hollowMat = new THREE.MeshStandardMaterial({
-        map: hollowTex,
-        roughness: 0.98,
+      // True 3D recessed dark navy-charcoal velvet inner cavity (2.37m deep, AO shaded, DoubleSide anti-cull)
+      const cavityGeo = createHollowCavityGeometry(1.298, 1.298, 0.27, 0.11, CUP_H - 0.42, 0.93);
+      const cavityMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        bumpMap: this.velvetBump || null,
+        bumpScale: 0.016,
+        roughness: 0.95,
         metalness: 0.0,
+        envMapIntensity: 0.08,
         side: THREE.DoubleSide
       });
-      const hollowDisc = new THREE.Mesh(new THREE.CircleGeometry(CUP_W * 0.38, 36), hollowMat);
-      hollowDisc.rotation.x = Math.PI / 2;
-      hollowDisc.position.y = 0.015;
-      this.cupBody.add(hollowDisc);
-
-      const rimRing = new THREE.Mesh(
-        new THREE.RingGeometry(CUP_W * 0.36, CUP_W * 0.44, 36),
-        new THREE.MeshStandardMaterial({ color: 0xe6dac6, roughness: 0.36, side: THREE.DoubleSide })
-      );
-      rimRing.rotation.x = Math.PI / 2;
-      rimRing.position.y = 0.012;
-      this.cupBody.add(rimRing);
+      const cavityMesh = new THREE.Mesh(cavityGeo, cavityMat);
+      cavityMesh.receiveShadow = true;
+      this.cupBody.add(cavityMesh);
 
       // Soft recessed drop shadow behind the front coral triangle
       const triShadow = new THREE.Mesh(
@@ -1520,6 +1698,19 @@
       return hits.length > 0;
     }
 
+    hitTestSelfCup(clientX, clientY) {
+      if (!this.cupPivot || !this.cupPivot.visible || !this.renderer) return false;
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      if (!rect.width || !rect.height) return false;
+      this._ndcVec.set(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1
+      );
+      this._raycaster.setFromCamera(this._ndcVec, this.camera);
+      const hits = this._raycaster.intersectObject(this.cupPivot, true);
+      return hits.length > 0;
+    }
+
     applyLayout(layout) {
       const nodes = layout || [];
       for (let i = 0; i < this.diceNodes.length; i++) {
@@ -1610,32 +1801,34 @@
       const isDualRev = isDuel && !!this.state.dualReveal;
       const isFormalOpen = !!this.state.isRevealed || isDualRev;
 
-      // Unified rear-rim hinge open progress (0 -> 1) shared by BOTH swipe-peek & formal「开盅」button
-      const targetOpen = isFormalOpen ? 1 : clamp(this.state.peekProgress || 0, 0, 1);
+      // Unified rear-rim hinge open progress strictly clamped to [0, 1] with crisp top lock at 100%
+      const targetOpen = clamp(isFormalOpen ? 1 : (this.state.peekProgress || 0), 0, 1);
       let openSpeed = 9.5;
       if (this.state.isDragging && !isFormalOpen) {
-        openSpeed = 15.5; // weighted porcelain follow under finger
+        openSpeed = 16.5; // weighted porcelain follow under finger
       } else if (this.state.shaking) {
         openSpeed = 13.5; // crisp close when starting shake
       } else if (isFormalOpen) {
-        openSpeed = 6.2; // silky tilted-open + camera dolly-in
+        openSpeed = 7.2; // silky tilted-open + clean brake at top
       }
-      this.smoothOpen = lerp(this.smoothOpen, targetOpen, 1 - Math.exp(-openSpeed * dt));
-      if (targetOpen === 0 && this.smoothOpen < 0.0008) this.smoothOpen = 0;
-      if (targetOpen === 1 && this.smoothOpen > 0.9992) this.smoothOpen = 1;
+      this.smoothOpen = clamp(lerp(this.smoothOpen, targetOpen, 1 - Math.exp(-openSpeed * dt)), 0, 1);
+      if (targetOpen === 0 && this.smoothOpen < 0.001) this.smoothOpen = 0;
+      if (targetOpen === 1 && this.smoothOpen > 0.997) this.smoothOpen = 1;
 
       if (this.smoothOpen > 0.14) this._wasLifted = true;
       if (!this.state.isDragging && !isFormalOpen && this._wasLifted && this.smoothOpen < 0.045) {
         this._wasLifted = false;
         this.closeBounce = 1.0;
       }
-      if (isFormalOpen) {
+      if (isFormalOpen || targetOpen >= 1) {
         this._wasLifted = false;
         this.closeBounce = 0;
       }
 
-      const tiltTarget = (this.state.isDragging && !isFormalOpen) ? (this.state.peekTilt || 0) : 0;
-      this.smoothTilt = lerp(this.smoothTilt, tiltTarget, 1 - Math.exp(-14 * dt));
+      // Attenuate lateral wobble to 0 as cup reaches 100% ceiling so top open pose locks rock-steady
+      const topBrake = clamp(1 - (this.smoothOpen - 0.78) / 0.22, 0, 1);
+      const tiltTarget = (this.state.isDragging && !isFormalOpen) ? (this.state.peekTilt || 0) * topBrake : 0;
+      this.smoothTilt = lerp(this.smoothTilt, tiltTarget, 1 - Math.exp(-15 * dt));
       this.closeBounce = Math.max(0, this.closeBounce - dt * 6.5);
       const bounceAngle = this.closeBounce > 0
         ? Math.sin(this.closeBounce * Math.PI) * 0.042 * this.closeBounce
@@ -1714,15 +1907,16 @@
       );
       this.camera.lookAt(this.camLookAt);
 
-      // Self cup: grounded bottom-rear-rim hinge tilt (0°->64°) framing directly behind the 5 dice
+      // Self cup: grounded bottom-rear-rim hinge tilt strictly capped at 60° (1.0472 rad)
       const selfBaseZ = 0;
       this.cupPivot.scale.setScalar(1.0);
       this.diceGroup.position.set(0, 0, 0);
       this.diceGroup.scale.setScalar(1.0);
 
-      const tiltAngle = openT * 1.12 + bounceAngle; // 0° -> 64.2° rear-rim hinge tilt
+      const MAX_TILT_RAD = 1.0472; // 60.0° hard ceiling (within 58°~62°), never flips past top
+      const tiltAngle = clamp(openT, 0, 1) * MAX_TILT_RAD + (isFormalOpen || openT >= 0.98 ? 0 : bounceAngle);
       const hingeRotX = -tiltAngle;
-      const hingeRotZ = -this.smoothTilt * 0.20 * Math.min(1, openT * 2.2) * (1 - (isFormalOpen ? camOpen : 0)) - camOpen * 0.04;
+      const hingeRotZ = -this.smoothTilt * 0.18 * Math.min(1, openT * 2.2) - camOpen * 0.035;
 
       // Rear rim stays planted on tabletop (y=0), sliding smoothly back 0.52m so zero dice/table clipping
       this.cupHinge.position.y = Math.abs(Math.sin(hingeRotZ)) * (CUP_W * 0.46);
@@ -1793,8 +1987,8 @@
         this.oppCupPivot.rotation.set(oppPeekTiltX + osrx, Math.PI + 0.36, osrz);
 
         if (this.oppCupHinge) {
-          const ohRotX = -oppOpen * 1.12;
-          const ohRotZ = -oppOpen * 0.04;
+          const ohRotX = -oppOpen * 1.0472;
+          const ohRotZ = -oppOpen * 0.035;
           this.oppCupHinge.position.y = Math.abs(Math.sin(ohRotZ)) * (CUP_W * 0.46);
           this.oppCupHinge.position.z = -CUP_D * 0.5 - oppOpen * 0.46;
           this.oppCupHinge.rotation.set(ohRotX, 0, ohRotZ);
@@ -1873,11 +2067,11 @@
 
       if (this.onGuideUpdate && this.viewW && this.viewH) {
         const frontRimLift = Math.sin(Math.max(0, -hingeRotX)) * CUP_D * 0.55;
-        this._guideVec.set(CUP_W * 0.62, CUP_H * 0.48 + frontRimLift * 0.72, selfBaseZ + 0.35);
+        this._guideVec.set(CUP_W * 0.54, CUP_H * 0.48 + frontRimLift * 0.70, selfBaseZ + 0.35);
         this._guideVec.project(this.camera);
         const sxPx = (this._guideVec.x * 0.5 + 0.5) * this.viewW;
         const syPx = (-this._guideVec.y * 0.5 + 0.5) * this.viewH;
-        const gx = clamp(sxPx, this.viewW * 0.62, this.viewW - 46);
+        const gx = clamp(sxPx, this.viewW * 0.56, this.viewW - 80);
         const gy = clamp(syPx, this.viewH * 0.24, this.viewH * 0.66);
         if (Math.abs(gx - this._lastGuideX) > 0.25 || Math.abs(gy - this._lastGuideY) > 0.25) {
           this._lastGuideX = gx;
@@ -2053,6 +2247,10 @@
 
     hitTestOpponentCup(clientX, clientY) {
       return this.engine3d ? this.engine3d.hitTestOpponentCup(clientX, clientY) : false;
+    }
+
+    hitTestSelfCup(clientX, clientY) {
+      return this.engine3d ? this.engine3d.hitTestSelfCup(clientX, clientY) : false;
     }
 
     triggerScatter() {

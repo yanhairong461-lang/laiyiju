@@ -14,7 +14,7 @@
   const POKE_TAUNTS = ['戳了戳你，快叫点！', '稳住别慌 👀', '你是不是在吹牛？', '别装了，快开！'];
   const SENS_THRESHOLDS = { high: 10, medium: 14, low: 20 };
   const PEEK_STRIP_THRESHOLD = 0.32;
-  const PEEK_LOCK_THRESHOLD = 0.56;
+  const PEEK_LOCK_THRESHOLD = 0.75;
   const AUTO_SHAKE_MS = 650;
   const SHAKE_COOLDOWN_MS = 650;
   const SHAKE_SETTLE_MS = 350;
@@ -688,6 +688,7 @@
       startX: e.clientX,
       startY: e.clientY,
       startPeek: state.isRevealed ? 1 : state.peekProgress,
+      startedRevealed: state.isRevealed,
       mode: null,
       ignoreDrag: hitOpp || inOppCorner,
       lastStripShown: state.peekProgress > PEEK_STRIP_THRESHOLD
@@ -726,8 +727,8 @@
     if (dragState && dragState.mode === 'peek') {
       const span = Math.max(145, Math.min(260, window.innerHeight * 0.32));
       const nextP = Math.max(0, Math.min(1, dragState.startPeek + (-dy / span)));
-      const lateralTilt = Math.max(-1, Math.min(1, dx / Math.max(90, window.innerWidth * 0.28)));
-      if (state.isRevealed && nextP < 0.98) {
+      const lateralTilt = nextP >= 0.99 ? 0 : Math.max(-1, Math.min(1, dx / Math.max(90, window.innerWidth * 0.28)));
+      if (dragState.startedRevealed && state.isRevealed && nextP < 0.96) {
         state.isRevealed = false;
         stage.setRevealed(false);
         updateRevealButton();
@@ -747,27 +748,52 @@
     const dx = (e.clientX || 0) - dragState.startX;
     const dy = (e.clientY || 0) - dragState.startY;
     const moved = Math.hypot(dx, dy);
-    if (!dragState.mode && moved < 10 && state.mode === 'online' && state.socket && stage) {
-      const opp = getPrimaryOpponent();
-      if (opp && stage.hitTestOpponentCup(e.clientX, e.clientY)) {
-        const now = performance.now();
-        if (now - state.lastPokeSentTs >= 3000) {
-          state.lastPokeSentTs = now;
-          const taunt = POKE_TAUNTS[Math.floor(Math.random() * POKE_TAUNTS.length)];
-          state.socket.emit('poke-cup', { targetToken: opp.token, text: taunt });
+    if (!dragState.mode && moved < 10) {
+      let pokedOpp = false;
+      if (state.mode === 'online' && state.socket && stage) {
+        const opp = getPrimaryOpponent();
+        if (opp && stage.hitTestOpponentCup(e.clientX, e.clientY)) {
+          pokedOpp = true;
+          const now = performance.now();
+          if (now - state.lastPokeSentTs >= 3000) {
+            state.lastPokeSentTs = now;
+            const taunt = POKE_TAUNTS[Math.floor(Math.random() * POKE_TAUNTS.length)];
+            state.socket.emit('poke-cup', { targetToken: opp.token, text: taunt });
+          }
         }
+      }
+      if (!pokedOpp && !state.isLocked && state.isRevealed && stage && stage.hitTestSelfCup && stage.hitTestSelfCup(e.clientX, e.clientY)) {
+        setRevealed(false, true);
       }
     }
     if (dragState.mode === 'peek') {
-      const closedFrom = state.peekProgress;
-      setPeek(0, false, 0);
-      updateRevealButton();
-      const thudDelay = Math.round(Math.max(35, Math.min(130, closedFrom * 125)));
-      setTimeout(() => {
-        if (!state.isRevealed && (!dragState || dragState.mode !== 'peek') && window.DiceAudio) {
-          window.DiceAudio.feltThud(Math.max(0.55, Math.min(1.0, 0.55 + closedFrom * 0.45)));
+      if (state.peekProgress >= PEEK_LOCK_THRESHOLD) {
+        // Swiped >= 75%: brake & lock open steady at 100% until swipe-down / tap / button / shake
+        if (!state.isRevealed) {
+          setRevealed(true, true);
+        } else {
+          state.peekProgress = 1;
+          stage.setRevealed(true);
+          updateRevealButton();
+          updatePeekGuide(false, 1);
+          renderMiniDiceStrip();
         }
-      }, thudDelay);
+      } else {
+        // Quick peek < 75%: smoothly close back onto tabletop
+        const closedFrom = state.peekProgress;
+        if (state.isRevealed) {
+          setRevealed(false, true);
+        } else {
+          setPeek(0, false, 0);
+          updateRevealButton();
+          const thudDelay = Math.round(Math.max(35, Math.min(130, closedFrom * 125)));
+          setTimeout(() => {
+            if (!state.isRevealed && (!dragState || dragState.mode !== 'peek') && window.DiceAudio) {
+              window.DiceAudio.feltThud(Math.max(0.55, Math.min(1.0, 0.55 + closedFrom * 0.45)));
+            }
+          }, thudDelay);
+        }
+      }
     }
     dragState = null;
   };
