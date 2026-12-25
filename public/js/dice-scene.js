@@ -1432,13 +1432,13 @@
         polygonOffsetUnits: -1
       });
       this.redPipMat = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(0xC81E17).convertSRGBToLinear(),
+        color: new THREE.Color(0x9E0E0A).convertSRGBToLinear(),
         metalness: 0.0,
-        roughness: 0.45,
+        roughness: 0.48,
         clearcoat: 0.0,
-        envMapIntensity: 0.07,
-        emissive: new THREE.Color(0x7a0b05).convertSRGBToLinear(),
-        emissiveIntensity: 0.15,
+        envMapIntensity: 0.05,
+        emissive: new THREE.Color(0x6E0402).convertSRGBToLinear(),
+        emissiveIntensity: 0.14,
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1
@@ -1555,12 +1555,12 @@
 
       // Calibrated saturated orange for cup front triangle (suppress white studio glare)
       const frontTriMat = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(0xE85620).convertSRGBToLinear(),
-        roughness: 0.34,
+        color: new THREE.Color(0xC4320A).convertSRGBToLinear(),
+        roughness: 0.42,
         metalness: 0.02,
-        clearcoat: 0.12,
-        clearcoatRoughness: 0.22,
-        envMapIntensity: 0.17
+        clearcoat: 0.05,
+        clearcoatRoughness: 0.24,
+        envMapIntensity: 0.14
       });
 
       // Deep midnight navy (#0b1a36)
