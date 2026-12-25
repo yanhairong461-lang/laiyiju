@@ -5,6 +5,8 @@
   const CUP_W = 3.16;
   const CUP_H = 3.16;
   const CUP_D = 3.16;
+  // Parallel side-by-side 2P spacing: center-to-center 4.60 (~0.46 cup-width gap between parallel cups)
+  const DUEL_HALF_X = 2.30;
 
   // Inner safe cavity constraint: closedPos radius strictly inside cup wall - die diagonal half - margin
   const CLOSED_MAX_R = 0.40;
@@ -204,14 +206,71 @@
     return geom;
   }
 
+  // Physical concave pip dents: cosine-profile hemispherical bowls pressed inward along each face normal
+  const PIP_DENT_SCALE = 1.32; // bowl mouth wider than colored pip -> visible white porcelain rim bevel
+  function pipDentAt(face, u, v, size) {
+    const pips = PIP_MAP[face];
+    if (!pips) return null;
+    const rUv = face === 1 ? 0.175 : 0.104;
+    const rd = rUv * PIP_DENT_SCALE;
+    const D = size * 0.072; // ~7.2% of die edge length
+    for (let i = 0; i < pips.length; i++) {
+      const du = u - pips[i][0];
+      const dv = v - pips[i][1];
+      const d = Math.hypot(du, dv);
+      if (d < rd) {
+        const t = d / rd;
+        return {
+          depth: D * 0.5 * (1 + Math.cos(Math.PI * t)),
+          slope: -D * 0.5 * Math.PI * Math.sin(Math.PI * t) / (rd * size),
+          ru: d > 1e-7 ? du / d : 0,
+          rv: d > 1e-7 ? dv / d : 0,
+          d,
+          rUv
+        };
+      }
+    }
+    return null;
+  }
+
+  function applyDiePipDents(geom, size) {
+    // BoxGeometry plane order px, nx, py, ny, pz, nz === faceOrder [3, 4, 1, 6, 2, 5]
+    const faceOrder = [3, 4, 1, 6, 2, 5];
+    const normals = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    const pos = geom.attributes.position;
+    const uv = geom.attributes.uv;
+    const perFace = pos.count / 6;
+    for (let k = 0; k < 6; k++) {
+      const n = normals[k];
+      for (let i = k * perFace; i < (k + 1) * perFace; i++) {
+        const dent = pipDentAt(faceOrder[k], uv.getX(i), 1 - uv.getY(i), size);
+        if (!dent) continue;
+        // Subtle extra pocket clearance under colored pip so Cartesian grid chords never poke through polar bowl
+        const pocket = (dent.d < dent.rUv * 1.02)
+          ? 0.0055 * (1 - Math.pow(dent.d / (dent.rUv * 1.02), 2))
+          : 0;
+        const totalDepth = dent.depth + pocket;
+        pos.setXYZ(
+          i,
+          pos.getX(i) - n[0] * totalDepth,
+          pos.getY(i) - n[1] * totalDepth,
+          pos.getZ(i) - n[2] * totalDepth
+        );
+      }
+    }
+    pos.needsUpdate = true;
+    geom.computeVertexNormals();
+    return geom;
+  }
+
   function createDiePipGeometries(size, radius) {
     const THREE = window.THREE;
     const H = size / 2;
     const r = Math.min(radius, H);
     const inner = H - r;
     const surfaceOffset = 0.0022;
-    const rings = [0.38, 0.74, 1.0];
-    const segs = 24;
+    const rings = [0.2, 0.4, 0.6, 0.8, 1.0];
+    const segs = 32;
 
     // Exact THREE.BoxGeometry r128 UV-to-3D basis matching faceOrder = [3, 4, 1, 6, 2, 5]
     const faces = [
@@ -225,10 +284,12 @@
 
     const redPos = [];
     const redNorm = [];
+    const redCol = [];
     const bluePos = [];
     const blueNorm = [];
+    const blueCol = [];
 
-    const projectToRounded = (f, u, v) => {
+    const projectToRounded = (f, u, v, shade) => {
       const px = f.v0[0] + f.du[0] * u + f.dv[0] * v;
       const py = f.v0[1] + f.du[1] * u + f.dv[1] * v;
       const pz = f.v0[2] + f.du[2] * u + f.dv[2] * v;
@@ -242,15 +303,34 @@
       const nx = dx / len;
       const ny = dy / len;
       const nz = dz / len;
-      const dist = r + surfaceOffset;
-      return [cx + nx * dist, cy + ny * dist, cz + nz * dist, nx, ny, nz];
+      let bx = cx + nx * r;
+      let by = cy + ny * r;
+      let bz = cz + nz * r;
+      let mx = nx, my = ny, mz = nz;
+      // Follow the physical concave dent so the colored pip lines the bottom of the bowl
+      const dent = pipDentAt(f.face, u, v, size);
+      if (dent) {
+        bx -= f.n[0] * dent.depth;
+        by -= f.n[1] * dent.depth;
+        bz -= f.n[2] * dent.depth;
+        const rx = (f.du[0] * dent.ru + f.dv[0] * dent.rv) / size;
+        const ry = (f.du[1] * dent.ru + f.dv[1] * dent.rv) / size;
+        const rz = (f.du[2] * dent.ru + f.dv[2] * dent.rv) / size;
+        mx += rx * dent.slope;
+        my += ry * dent.slope;
+        mz += rz * dent.slope;
+        const ml = Math.hypot(mx, my, mz) || 1;
+        mx /= ml; my /= ml; mz /= ml;
+      }
+      return [bx + mx * surfaceOffset, by + my * surfaceOffset, bz + mz * surfaceOffset, mx, my, mz, shade];
     };
 
-    const pushTri = (posArr, normArr, a, b, c, flip) => {
+    const pushTri = (posArr, normArr, colArr, a, b, c, flip) => {
       const p1 = flip ? c : b;
       const p2 = flip ? b : c;
       posArr.push(a[0], a[1], a[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
       normArr.push(a[3], a[4], a[5], p1[3], p1[4], p1[5], p2[3], p2[4], p2[5]);
+      colArr.push(a[6], a[6], a[6], p1[6], p1[6], p1[6], p2[6], p2[6], p2[6]);
     };
 
     faces.forEach((f) => {
@@ -263,26 +343,19 @@
       const rUv = isOne ? 0.175 : 0.104;
       const posArr = isOne ? redPos : bluePos;
       const normArr = isOne ? redNorm : blueNorm;
+      const colArr = isOne ? redCol : blueCol;
       const pips = PIP_MAP[f.face] || [];
 
       pips.forEach(([pu, pv]) => {
-        const center = projectToRounded(f, pu, pv);
+        const center = projectToRounded(f, pu, pv, 1.0);
         const ringVerts = rings.map((rf) => {
+          const shade = rf <= 0.45 ? 1.0 : lerp(1.0, isOne ? 0.72 : 0.65, Math.pow((rf - 0.45) / 0.55, 1.35));
           const verts = [];
           for (let s = 0; s < segs; s++) {
             const ang = (s / segs) * Math.PI * 2;
             const u = pu + Math.cos(ang) * rUv * rf;
             const v = pv + Math.sin(ang) * rUv * rf;
-            const pv3 = projectToRounded(f, u, v);
-            // Concave bowl shading: tilt normals toward pip center so the dimple catches light like a glazed recess
-            const rWorld = rUv * size;
-            const k = 0.95 / rWorld;
-            const tnx = pv3[3] - (pv3[0] - center[0]) * k;
-            const tny = pv3[4] - (pv3[1] - center[1]) * k;
-            const tnz = pv3[5] - (pv3[2] - center[2]) * k;
-            const tl = Math.hypot(tnx, tny, tnz) || 1;
-            pv3[3] = tnx / tl; pv3[4] = tny / tl; pv3[5] = tnz / tl;
-            verts.push(pv3);
+            verts.push(projectToRounded(f, u, v, shade));
           }
           return verts;
         });
@@ -290,7 +363,7 @@
         const innerRing = ringVerts[0];
         for (let s = 0; s < segs; s++) {
           const sNext = (s + 1) % segs;
-          pushTri(posArr, normArr, center, innerRing[s], innerRing[sNext], flip);
+          pushTri(posArr, normArr, colArr, center, innerRing[s], innerRing[sNext], flip);
         }
 
         for (let ri = 0; ri < ringVerts.length - 1; ri++) {
@@ -298,23 +371,24 @@
           const r1 = ringVerts[ri + 1];
           for (let s = 0; s < segs; s++) {
             const sNext = (s + 1) % segs;
-            pushTri(posArr, normArr, r0[s], r1[s], r1[sNext], flip);
-            pushTri(posArr, normArr, r0[s], r1[sNext], r0[sNext], flip);
+            pushTri(posArr, normArr, colArr, r0[s], r1[s], r1[sNext], flip);
+            pushTri(posArr, normArr, colArr, r0[s], r1[sNext], r0[sNext], flip);
           }
         }
       });
     });
 
-    const buildGeo = (posArr, normArr) => {
+    const buildGeo = (posArr, normArr, colArr) => {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
       geo.setAttribute('normal', new THREE.Float32BufferAttribute(normArr, 3));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(colArr, 3));
       return geo;
     };
 
     return {
-      redGeo: buildGeo(redPos, redNorm),
-      blueGeo: buildGeo(bluePos, blueNorm)
+      redGeo: buildGeo(redPos, redNorm, redCol),
+      blueGeo: buildGeo(bluePos, blueNorm, blueCol)
     };
   }
 
@@ -508,9 +582,9 @@
         if (y < height * 0.24 && skirtFade > 0) {
           const t = clamp((height * 0.24 - y) / (height * 0.24), 0, 1) * clamp(skirtFade, 0, 1);
           const s = t * t * (3 - 2 * t);
-          r = lerp(1.0, 0.94, s);
-          g = lerp(1.0, 0.935, s);
-          b = lerp(1.0, 0.925, s);
+          r = lerp(1.0, 0.95, s);
+          g = lerp(1.0, 0.948, s);
+          b = lerp(1.0, 0.945, s);
         }
       } else {
         // Warm cream ceramic interior cavity depth gradient
@@ -518,8 +592,8 @@
         const soft = d * d * (3 - 2 * d);
         const atten = lerp(0.98, 0.85, soft);
         r = atten;
-        g = atten * 0.988;
-        b = atten * 0.972;
+        g = atten * 0.996;
+        b = atten * 0.99;
       }
       colors.push(r, g, b);
     };
@@ -906,8 +980,8 @@
     // Neutral-clean porcelain face gradient (multiplied by bone-china material color #F4EFE6)
     const baseGrad = g.createRadialGradient(size * 0.42, size * 0.38, size * 0.08, size * 0.5, size * 0.5, size * 0.76);
     baseGrad.addColorStop(0, '#ffffff');
-    baseGrad.addColorStop(0.68, '#faf7f1');
-    baseGrad.addColorStop(1, '#ece4d5');
+    baseGrad.addColorStop(0.68, '#fbfaf7');
+    baseGrad.addColorStop(1, '#efede8');
     g.fillStyle = baseGrad;
     g.fillRect(0, 0, size, size);
 
@@ -916,7 +990,7 @@
     roundRectPath(g, 18, 18, size - 36, size - 36, 54);
     g.stroke();
 
-    g.strokeStyle = 'rgba(84, 62, 38, 0.14)';
+    g.strokeStyle = 'rgba(60, 64, 76, 0.12)';
     g.lineWidth = 6;
     roundRectPath(g, 6, 6, size - 12, size - 12, 60);
     g.stroke();
@@ -932,24 +1006,24 @@
       const cx = px * size;
       const cy = py * size;
 
-      // Soft concave rim bevel shadow
-      const rim = g.createRadialGradient(cx, cy, r * 0.85, cx, cy, r * 1.24);
-      rim.addColorStop(0, 'rgba(58, 42, 26, 0.34)');
-      rim.addColorStop(1, 'rgba(58, 42, 26, 0)');
+      // Delicate inner-seam AO keeping white porcelain pit-mouth chamfer pure and glossy
+      const rim = g.createRadialGradient(cx, cy, r * 0.94, cx, cy, r * 1.08);
+      rim.addColorStop(0, 'rgba(24, 32, 52, 0.10)');
+      rim.addColorStop(1, 'rgba(24, 32, 52, 0)');
       g.fillStyle = rim;
       g.beginPath();
-      g.arc(cx, cy, r * 1.24, 0, Math.PI * 2);
+      g.arc(cx, cy, r * 1.08, 0, Math.PI * 2);
       g.fill();
 
       // Deepen underlying painted pip so zero milky ring peeks around 3D pip meshes
       const pg = g.createRadialGradient(cx + r * 0.14, cy + r * 0.16, r * 0.08, cx, cy, r);
       if (isOne) {
-        pg.addColorStop(0, '#C81E17');
-        pg.addColorStop(0.65, '#A91712');
+        pg.addColorStop(0, '#D02018');
+        pg.addColorStop(0.65, '#B01610');
         pg.addColorStop(1, '#7A0B05');
       } else {
         pg.addColorStop(0, '#0D1E45');
-        pg.addColorStop(0.65, '#0A193B');
+        pg.addColorStop(0.65, '#0B1A3D');
         pg.addColorStop(1, '#050D22');
       }
       g.fillStyle = pg;
@@ -974,13 +1048,61 @@
       b.fill();
     });
 
+    // Analytic 256x256 tangent-space normalMap for razor-sharp concave bowl rim highlights
+    const nSize = 256;
+    const cNorm = document.createElement('canvas');
+    cNorm.width = nSize;
+    cNorm.height = nSize;
+    const nCtx = cNorm.getContext('2d');
+    const img = nCtx.createImageData(nSize, nSize);
+    const data = img.data;
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = 128;
+      data[i + 1] = 128;
+      data[i + 2] = 255;
+      data[i + 3] = 255;
+    }
+    const rN = (isOne ? 0.175 : 0.104) * nSize * 1.34;
+    const rNCeil = Math.ceil(rN);
+    pips.forEach(([px, py]) => {
+      const cx = px * nSize;
+      const cy = py * nSize;
+      const x0 = Math.max(0, Math.floor(cx - rNCeil));
+      const x1 = Math.min(nSize - 1, Math.ceil(cx + rNCeil));
+      const y0 = Math.max(0, Math.floor(cy - rNCeil));
+      const y1 = Math.min(nSize - 1, Math.ceil(cy + rNCeil));
+      for (let y = y0; y <= y1; y++) {
+        const dy = y - cy;
+        for (let x = x0; x <= x1; x++) {
+          const dx = x - cx;
+          const d = Math.hypot(dx, dy);
+          const t = d / rN;
+          if (t > 0.001 && t < 1) {
+            const sinT = 0.68 * Math.sin(Math.PI * t);
+            const cosT = Math.sqrt(Math.max(0.05, 1 - sinT * sinT));
+            const ux = dx / d;
+            const uy = dy / d;
+            const nx = -ux * sinT;
+            const ny = uy * sinT;
+            const nz = cosT;
+            const idx = (y * nSize + x) * 4;
+            data[idx] = Math.round((nx * 0.5 + 0.5) * 255);
+            data[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+            data[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+            data[idx + 3] = 255;
+          }
+        }
+      }
+    });
+    nCtx.putImageData(img, 0, 0);
+
     const map = new THREE.CanvasTexture(cColor);
     map.encoding = THREE.sRGBEncoding;
     map.anisotropy = 4;
 
-    const bumpMap = new THREE.CanvasTexture(cBump);
-    bumpMap.anisotropy = 4;
-    return { map, bumpMap };
+    const normalMap = new THREE.CanvasTexture(cNorm);
+    normalMap.anisotropy = 4;
+    return { map, normalMap };
   }
 
   function makeCardTexture(isHeart) {
@@ -992,14 +1114,14 @@
     canvas.height = h;
     const ctx = canvas.getContext('2d');
 
-    // Warm cream ivory porcelain card with directional shading (bright upper-left, softly shaded inner-bottom)
+    // Crisp white lamb-fat porcelain card with clean neutral-cool directional shading
     const grad = ctx.createLinearGradient(
       isHeart ? w * 0.92 : w * 0.08, h * 0.05,
       isHeart ? w * 0.12 : w * 0.88, h * 0.95
     );
-    grad.addColorStop(0, '#faf3e6');
-    grad.addColorStop(0.52, '#f2e6d0');
-    grad.addColorStop(1, '#d8c9b0');
+    grad.addColorStop(0, '#fcfbfa');
+    grad.addColorStop(0.52, '#f6f5f1');
+    grad.addColorStop(1, '#e3e6ee');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
@@ -1073,9 +1195,9 @@
     const pmrem = new THREE.PMREMGenerator(renderer);
     pmrem.compileEquirectangularShader();
 
-    // High-contrast studio environment with dark slate-neutral backdrop and crisp pure-white softbox strips
+    // High-contrast studio environment with dark slate-blue backdrop, left/top HDR softboxes, and right-side negative fill flag
     const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color(0x161b26);
+    envScene.background = new THREE.Color(0x141b2b);
 
     const addStrip = (w, h, r, g, b, pos, lookAt) => {
       const col = new THREE.Color();
@@ -1087,11 +1209,13 @@
       envScene.add(mesh);
     };
 
-    addStrip(26, 26, 0.06, 0.12, 0.28, [0, -10, 0], [0, 0, 0]);          // Deep royal-blue velvet bottom bounce
-    addStrip(14, 2.2, 5.2, 5.1, 4.9, [-3.6, 11.5, 3.2], [0, 0.8, 0]);   // Overhead top-left key softbox strip
-    addStrip(2.2, 13, 4.8, 4.7, 4.5, [-10.5, 4.5, 5.5], [0, 1.2, 0]);   // Front-left vertical softbox strip
-    addStrip(1.8, 10, 3.2, 3.25, 3.4, [10.2, 5.2, 5.8], [0, 1.2, 0]);   // Front-right accent softbox strip
-    addStrip(12, 2.0, 4.0, 4.1, 4.4, [1.5, 10.2, -9.5], [0, 1.2, 0]);   // Upper-rear rim softbox strip
+    addStrip(26, 26, 0.05, 0.11, 0.26, [0, -10, 0], [0, 0, 0]);          // Deep royal-blue velvet bottom bounce
+    addStrip(13, 2.2, 10, 9.9, 9.7, [-4.8, 11.2, 2.6], [0, 0.8, 0]);    // Overhead top-left pure-white HDR softbox
+    addStrip(2.4, 13, 10, 9.9, 9.7, [-10.8, 4.2, 4.8], [0, 1.2, 0]);    // Front-left vertical pure-white HDR softbox
+    addStrip(11, 2.0, 9.5, 9.5, 9.6, [-2.2, 10.4, -9.5], [0, 1.2, 0]);  // Upper-rear-left pure-white HDR rim softbox
+    // Right-side dark Negative Fill Flag (#0d1322) deepens +X shadow face cleanly without washing it flat
+    const negCol = new THREE.Color(0x0d1322).convertSRGBToLinear();
+    addStrip(22, 20, negCol.r, negCol.g, negCol.b, [9.0, 2.8, 1.0], [0, 1.2, 0]);
 
     const rt = pmrem.fromScene(envScene, 0.015);
     pmrem.dispose();
@@ -1139,8 +1263,19 @@
       this._ndcVec = new THREE.Vector2();
       this._oppNdc = new THREE.Vector2(0.62, 0.42);
       this._oppTablePlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.15);
-      this._oppAnchorPos = new THREE.Vector3(2.8, 0.15, -3.4);
-      this._oppAnchorDirty = true;
+      this._oppAnchorPos = new THREE.Vector3(-DUEL_HALF_X, 0, 0);
+      this._oppAnchorDirty = false;
+      this.camState = 'solo';
+      this.curCamPos = new THREE.Vector3();
+      this.curCamLookAt = new THREE.Vector3();
+      this._camInited = false;
+      this._shadowDuelActive = false;
+      this._targetCamPos = new THREE.Vector3();
+      this._targetCamLook = new THREE.Vector3();
+      this._soloCamPos = new THREE.Vector3();
+      this._soloCamLook = new THREE.Vector3();
+      this._duelCamPos = new THREE.Vector3();
+      this._duelCamLook = new THREE.Vector3();
 
       this.renderer = new THREE.WebGLRenderer({
         antialias: true,
@@ -1150,7 +1285,7 @@
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       this.renderer.outputEncoding = THREE.sRGBEncoding;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 0.95;
+      this.renderer.toneMappingExposure = 1.02;
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.VSMShadowMap;
       this.renderer.setClearColor(0x030d28, 1);
@@ -1187,18 +1322,18 @@
         envMapIntensity: 1.1
       });
 
-      // Sculpted ~3:1 studio lighting with warm cream bounce (no flat over-exposure)
-      const hemi = new THREE.HemisphereLight(0xffffff, 0xe8edf5, 0.55);
+      // Clean sky + cool blue-velvet ground bounce (#9ab0d4) for crisp, non-muddy right-side shadows
+      const hemi = new THREE.HemisphereLight(0xffffff, 0x9ab0d4, 0.34);
       this.scene.add(hemi);
 
-      // Strong main key (~4:1 key-to-sky ratio) from upper-left-front 45 degrees
-      const key = new THREE.DirectionalLight(0xfffaf2, 2.4);
-      key.position.set(-5.4, 7.6, 6.2);
+      // Strong angled left key (~35.9° elevation, ~67.5° left azimuth) carving top > front > right-side depth
+      const key = new THREE.DirectionalLight(0xfffdf9, 2.45);
+      key.position.set(-9.2, 7.2, 3.8);
       key.castShadow = true;
       key.shadow.mapSize.set(2048, 2048);
-      key.shadow.camera.near = 1;
-      key.shadow.camera.far = 26;
-      const sc = 5.4;
+      key.shadow.camera.near = 1.5;
+      key.shadow.camera.far = 32;
+      const sc = 6.2;
       key.shadow.camera.left = -sc;
       key.shadow.camera.right = sc;
       key.shadow.camera.top = sc;
@@ -1207,29 +1342,25 @@
       key.shadow.normalBias = 0.025;
       key.shadow.radius = 4;
       key.shadow.blurSamples = 16;
+      this.keyLight = key;
       this.scene.add(key);
 
-      // Overhead warm SpotLight for subtle tabletop pool (shifted left to reinforce chiaroscuro)
-      const spot = new THREE.SpotLight(0xfff4e4, 0.22, 34, Math.PI / 4.2, 0.80, 1.35);
-      spot.position.set(-2.2, 11.2, 4.4);
+      // Subtle left-shifted overhead SpotLight reinforcing chiaroscuro pool
+      const spot = new THREE.SpotLight(0xfff6ec, 0.16, 34, Math.PI / 4.2, 0.82, 1.35);
+      spot.position.set(-4.6, 10.8, 3.0);
       spot.target.position.set(0, 0.6, 0);
       this.scene.add(spot);
       this.scene.add(spot.target);
 
       // Warm back-left rim light carving the left silhouette edge
-      const rim = new THREE.DirectionalLight(0xfff0dc, 0.30);
-      rim.position.set(-6.2, 5.4, -4.8);
+      const rim = new THREE.DirectionalLight(0xfff0dc, 0.28);
+      rim.position.set(-6.8, 5.2, -5.0);
       this.scene.add(rim);
 
-      // Progressive warm under-cup reveal light (brightens dice as front mouth flips open)
+      // Subtle progressive under-cup reveal light (keeps 3-plane shading crisp when open)
       this.peekLight = new THREE.PointLight(0xfff0d2, 0, 5.2, 1.6);
       this.peekLight.position.set(0, 1.15, 0.45);
       this.scene.add(this.peekLight);
-
-      // Subtle back-right warm-cream silhouette bounce keeping shadow faces warm and sculpted
-      const fill = new THREE.DirectionalLight(0xffeed8, 0.06);
-      fill.position.set(6.2, 1.8, -2.6);
-      this.scene.add(fill);
 
       this.buildGoldDust();
       this.buildTable();
@@ -1408,47 +1539,49 @@
       this.diceGroup = new THREE.Group();
       this.scene.add(this.diceGroup);
 
-      const geom = createRoundedBoxGeometry(DIE_SIZE, DIE_SIZE, DIE_SIZE, 0.175, 8);
+      const geom = applyDiePipDents(createRoundedBoxGeometry(DIE_SIZE, DIE_SIZE, DIE_SIZE, 0.175, 32), DIE_SIZE);
       const faceOrder = [3, 4, 1, 6, 2, 5];
       this.dieMaterials = faceOrder.map((face) => {
-        const { map, bumpMap } = makeDieFaceTextures(face);
+        const { map, normalMap } = makeDieFaceTextures(face);
         return new THREE.MeshPhysicalMaterial({
           map,
-          color: new THREE.Color(0xf7f4ee).convertSRGBToLinear(),
-          bumpMap,
-          bumpScale: 0.07,
-          roughness: 0.14,
+          color: new THREE.Color(0xF8F6F2).convertSRGBToLinear(),
+          normalMap,
+          normalScale: new THREE.Vector2(0.65, 0.65),
+          roughness: 0.11,
           metalness: 0.0,
           emissive: new THREE.Color(0x000000),
           emissiveIntensity: 0.0,
           clearcoat: 1.0,
-          clearcoatRoughness: 0.05,
-          ior: 1.54,
-          reflectivity: 0.9,
-          envMapIntensity: 0.85
+          clearcoatRoughness: 0.03,
+          ior: 1.56,
+          sheen: new THREE.Color(0xffffff).multiplyScalar(0.18),
+          envMapIntensity: 1.25
         });
       });
 
-      // Dedicated deep matte-enamel pip materials suppressing studio white env glare
+      // Dedicated deep matte-enamel pip materials with inner-wall AO vertex colors
       const { redGeo, blueGeo } = createDiePipGeometries(DIE_SIZE, 0.175);
       this.bluePipMat = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(0x0A193B).convertSRGBToLinear(),
+        color: new THREE.Color(0x0B1A3D).convertSRGBToLinear(),
+        vertexColors: true,
         metalness: 0.0,
-        roughness: 0.50,
+        roughness: 0.42,
         clearcoat: 0.0,
-        envMapIntensity: 0.07,
+        envMapIntensity: 0.1,
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1
       });
       this.redPipMat = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(0x9E0E0A).convertSRGBToLinear(),
+        color: new THREE.Color(0xC81D15).convertSRGBToLinear(),
+        vertexColors: true,
         metalness: 0.0,
-        roughness: 0.48,
+        roughness: 0.38,
         clearcoat: 0.0,
-        envMapIntensity: 0.05,
-        emissive: new THREE.Color(0x6E0402).convertSRGBToLinear(),
-        emissiveIntensity: 0.14,
+        envMapIntensity: 0.1,
+        emissive: new THREE.Color(0x4A0402).convertSRGBToLinear(),
+        emissiveIntensity: 0.06,
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1
@@ -1468,7 +1601,7 @@
         mesh.add(bluePips);
         const redPip = new THREE.Mesh(redGeo, this.redPipMat);
         redPip.castShadow = false;
-        redPip.receiveShadow = false;
+        redPip.receiveShadow = true;
         mesh.add(redPip);
         pivot.add(mesh);
 
@@ -1516,10 +1649,10 @@
         this.diceNodes.push(makeDieNode(this.diceGroup));
       }
 
-      // Opponent's 5 dice tucked under upper-right mini cup, strictly hidden until dualReveal showdown
+      // Opponent's 5 dice tucked under LEFT parallel cup (equal 1.0 scale), strictly hidden until dualReveal showdown
       this.oppDiceGroup = new THREE.Group();
-      this.oppDiceGroup.position.set(2.8, 0.15, -3.4);
-      this.oppDiceGroup.scale.setScalar(0.42);
+      this.oppDiceGroup.position.set(-DUEL_HALF_X, 0, 0);
+      this.oppDiceGroup.scale.setScalar(1.0);
       this.scene.add(this.oppDiceGroup);
       this.oppDiceNodes = [];
       for (let i = 0; i < 5; i++) {
@@ -1540,18 +1673,18 @@
       this.cupPivot.add(this.cupHinge);
       this.scene.add(this.cupPivot);
 
-      // Glossy glazed bone-china porcelain (#F4EFE6) with crisp clearcoat & zero external emissive
+      // Crisp translucent lamb-fat bone-china white (#F8F6F2) with watery clearcoat glaze & zero emissive
       const ceramicMat = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(0xF4EFE6).convertSRGBToLinear(),
-        roughness: 0.16,
+        color: new THREE.Color(0xF8F6F2).convertSRGBToLinear(),
+        roughness: 0.11,
         metalness: 0.0,
         emissive: new THREE.Color(0x000000),
         emissiveIntensity: 0.0,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.06,
-        ior: 1.54,
-        reflectivity: 0.9,
-        envMapIntensity: 1.02
+        clearcoatRoughness: 0.03,
+        ior: 1.56,
+        sheen: new THREE.Color(0xffffff).multiplyScalar(0.18),
+        envMapIntensity: 1.25
       });
 
       // Rich high-saturation coral-orange (#d9431a)
@@ -1591,10 +1724,10 @@
       cupOuterMat.vertexColors = true;
       const cupInnerMat = cupOuterMat.clone();
       cupInnerMat.emissive = new THREE.Color(0xfff0dc).convertSRGBToLinear();
-      cupInnerMat.emissiveIntensity = 0.04;
-      cupInnerMat.clearcoat = 0.85;
-      cupInnerMat.clearcoatRoughness = 0.08;
-      cupInnerMat.envMapIntensity = 0.85;
+      cupInnerMat.emissiveIntensity = 0.0;
+      cupInnerMat.clearcoat = 1.0;
+      cupInnerMat.clearcoatRoughness = 0.04;
+      cupInnerMat.envMapIntensity = 1.1;
       const cupMesh = new THREE.Mesh(cupGeom, [cupOuterMat, cupInnerMat]);
       cupMesh.castShadow = true;
       cupMesh.receiveShadow = true;
@@ -1693,6 +1826,7 @@
         const dot = new THREE.Mesh(new THREE.SphereGeometry(0.24, 28, 22), navyMat);
         dot.scale.set(0.26, 1, 1);
         dot.position.set(CUP_W / 2 - 0.014, dy, dz);
+        dot.castShadow = true;
         dot.receiveShadow = true;
         this.cupBody.add(dot);
       });
@@ -1713,7 +1847,7 @@
       ];
       const pawnGeo = new THREE.LatheGeometry(pawnProfile, 36);
       const wellGeo = new THREE.RingGeometry(0.33, 0.42, 32);
-      const wellMat = new THREE.MeshStandardMaterial({ color: 0xd5cbb9, roughness: 0.4, side: THREE.DoubleSide });
+      const wellMat = new THREE.MeshStandardMaterial({ color: 0xe4e7ef, roughness: 0.4, side: THREE.DoubleSide });
       const pawnWellAoMat = new THREE.MeshBasicMaterial({
         map: makeShadowDiscTexture(0.82),
         transparent: true,
@@ -1741,6 +1875,7 @@
         const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.37 * p.s, 0.022, 12, 36), goldMat);
         bezel.rotation.x = Math.PI / 2;
         bezel.position.set(p.x, CUP_H - 0.030, p.z);
+        bezel.castShadow = true;
         bezel.receiveShadow = true;
         this.cupBody.add(bezel);
 
@@ -1791,25 +1926,31 @@
         const rimMesh = new THREE.Mesh(rimGeo, goldMat);
         rimMesh.scale.set(1.015, 1.01, 1);
         rimMesh.position.z = 0.04;
+        rimMesh.castShadow = true;
+        rimMesh.receiveShadow = true;
         group.add(rimMesh);
 
         const faceTex = makeCardTexture(isHeart);
         const faceMat = new THREE.MeshPhysicalMaterial({
           map: faceTex,
-          roughness: 0.28,
+          roughness: 0.12,
           metalness: 0.0,
-          clearcoat: 0.45,
-          clearcoatRoughness: 0.18,
-          envMapIntensity: 0.5
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.03,
+          ior: 1.56,
+          envMapIntensity: 1.15
         });
         const frontFace = new THREE.Mesh(new THREE.PlaneGeometry(cw * 0.92, ch * 0.93), faceMat);
         frontFace.position.z = 0.11;
+        frontFace.castShadow = true;
         frontFace.receiveShadow = true;
         group.add(frontFace);
 
         const backFace = new THREE.Mesh(new THREE.PlaneGeometry(cw * 0.92, ch * 0.93), ceramicMat);
         backFace.rotation.y = Math.PI;
         backFace.position.z = -0.025;
+        backFace.castShadow = true;
+        backFace.receiveShadow = true;
         group.add(backFace);
 
         group.position.set(x, CUP_H + 0.34, -0.76);
@@ -1831,9 +1972,9 @@
           child.material = (child.geometry === pawnGeo) ? goldMat : navyMat;
         }
       });
-      this.oppCupPivot.position.set(2.8, 0.15, -3.4);
-      this.oppCupPivot.scale.setScalar(0.32);
-      this.oppCupPivot.rotation.set(0, Math.PI + 0.36, 0);
+      this.oppCupPivot.position.set(-DUEL_HALF_X, 0, 0);
+      this.oppCupPivot.scale.setScalar(1.0);
+      this.oppCupPivot.rotation.set(0, 0.10, 0);
       this.oppCupPivot.visible = false;
       this.scene.add(this.oppCupPivot);
     }
@@ -1970,16 +2111,7 @@
     }
 
     recomputeOpponentAnchor() {
-      this.camera.updateMatrixWorld();
-      this._raycaster.setFromCamera(this._oppNdc, this.camera);
-      const hit = this._raycaster.ray.intersectPlane(this._oppTablePlane, this._oppAnchorPos);
-      if (hit) {
-        this._oppAnchorPos.x = clamp(this._oppAnchorPos.x, 1.85, 6.8);
-        this._oppAnchorPos.y = 0.15;
-        this._oppAnchorPos.z = clamp(this._oppAnchorPos.z, -7.2, -1.65);
-      } else {
-        this._oppAnchorPos.set(2.8, 0.15, -3.4);
-      }
+      this._oppAnchorPos.set(-DUEL_HALF_X, 0, 0);
       this._oppAnchorDirty = false;
     }
 
@@ -2060,7 +2192,18 @@
         this.goldDust.geometry.attributes.position.needsUpdate = true;
       }
 
-      // 100% LOCKED single-player camera position & lookAt (unchanged in 2-player mode!)
+      // Expand shadow frustum cleanly in 2P parallel dual-cup mode so both cups cast full angled VSM shadows
+      if (this.keyLight && this._shadowDuelActive !== isDuel) {
+        this._shadowDuelActive = isDuel;
+        const sc = isDuel ? 8.8 : 6.2;
+        this.keyLight.shadow.camera.left = -sc;
+        this.keyLight.shadow.camera.right = sc;
+        this.keyLight.shadow.camera.top = sc;
+        this.keyLight.shadow.camera.bottom = -sc;
+        this.keyLight.shadow.camera.updateProjectionMatrix();
+      }
+
+      // Compute camera parameters (100% locked solo formula vs 4-state cinematic 2P camera machine)
       const aspect = this.camera.aspect || 0.56;
       const vFov = (this.camera.fov * Math.PI) / 180;
       const hFovHalf = Math.atan(Math.tan(vFov / 2) * aspect);
@@ -2071,33 +2214,110 @@
       const shortScreenFactor = aspect > 0.56 ? (1.10 + clamp((aspect - 0.56) * 0.32, 0, 0.04)) : 1.0;
       const adjustedIdleDist = clamp(idleDist * shortScreenFactor, 8.8, 22.0);
 
-      // Smooth Dolly-In close-up synced to BOTH swipe-peek (0%->100%) and「开盅」button
-      const soloZoomMul = 1 - 0.34 * camOpen * (1 - this.smoothDualReveal);
-      const showdownMul = lerp(1.0, 1.12, this.smoothDualReveal);
-      const dist = adjustedIdleDist * soloZoomMul * showdownMul;
-
+      // 100% preserved Solo camera
+      const soloDist = adjustedIdleDist * (1 - 0.34 * camOpen);
       const idleActive = !this.state.isDragging && !this.state.shaking;
       const idleBreathYaw = idleActive ? Math.sin(this.time * 0.65) * 0.012 * (1 - camOpen) : 0;
       const idleBreathPitch = idleActive ? Math.cos(this.time * 0.52) * 0.008 * (1 - camOpen) : 0;
-      const yaw = lerp(0.32, 0.08, camOpen) + idleBreathYaw;
-      const pitch = lerp(0.49, 0.84, camOpen) + idleBreathPitch;
+      const soloYaw = lerp(0.32, 0.08, camOpen) + idleBreathYaw;
+      const soloPitch = lerp(0.49, 0.84, camOpen) + idleBreathPitch;
+      const soloLookY = lerp(1.56, 0.60, camOpen);
+      const soloLookZ = lerp(0.0, -0.18, camOpen);
 
-      const lookX = lerp(0, 0.55, this.smoothDualReveal);
-      const lookY = lerp(1.56, 0.60, camOpen);
-      const lookZ = lerp(0.0, isDualRev ? -0.55 : -0.18, camOpen);
-
-      this.camLookAt.set(lookX, lookY, lookZ);
-      this.camera.position.set(
-        lookX + Math.sin(yaw) * Math.cos(pitch) * dist,
-        lookY + Math.sin(pitch) * dist,
-        lookZ + Math.cos(yaw) * Math.cos(pitch) * dist
+      this._soloCamLook.set(0, soloLookY, soloLookZ);
+      this._soloCamPos.set(
+        Math.sin(soloYaw) * Math.cos(soloPitch) * soloDist,
+        soloLookY + Math.sin(soloPitch) * soloDist,
+        soloLookZ + Math.cos(soloYaw) * Math.cos(soloPitch) * soloDist
       );
-      this.camera.lookAt(this.camLookAt);
 
-      // Self cup: grounded bottom-rear-rim hinge tilt strictly capped at 60° (1.0472 rad)
+      // 2P 4-State Cinematic Camera State Machine
+      const inDuelBlend = isDuel || this.smoothDuel >= 0.005;
+      if (!isDuel) {
+        this.camState = 'solo';
+      } else if (isDualRev) {
+        this.camState = 'showdown'; // State 4: centered 53.5° parallel showdown
+      } else if (targetOpen > 0.005 || (this.state.isDragging && openT > 0.005)) {
+        this.camState = 'peeking'; // State 2: lean-in side peek onto right (self) cup
+      } else if (openT > 0.005) {
+        this.camState = 'closing'; // State 3: smooth ~0.35s return to 46° overview
+      } else {
+        this.camState = 'idle_duel'; // State 1: parallel 46° dual-cup standoff
+      }
+
+      if (inDuelBlend) {
+        const duelHalfW = 4.24;
+        const duelIdleDist = clamp(Math.max((duelHalfW / 0.87) / Math.tan(hFovHalf), 5.4 / Math.tan(vFov / 2)), 14.0, 36.5);
+        const peekCloseDist = clamp(Math.max(2.12 / Math.tan(hFovHalf), 4.1 / Math.tan(vFov / 2)), 8.2, 15.6);
+
+        let dLookX, dLookY, dLookZ, dYaw, dPitch, dDist;
+        if (this.camState === 'showdown' || isDualRev) {
+          // State 4: dual-cup simultaneous open overview (53.5° elevation)
+          dLookX = 0;
+          dLookY = 0.36;
+          dLookZ = -0.20;
+          dYaw = 0.0;
+          dPitch = 0.934;
+          dDist = duelIdleDist * 1.07;
+        } else {
+          // States 1, 2, 3: smoothly tied to camOpen (0 = 46° dual standoff, 1 = 28° right-side peek macro)
+          const p = camOpen;
+          dLookX = lerp(0, DUEL_HALF_X, p);
+          dLookY = lerp(1.38, 0.42, p);
+          dLookZ = lerp(0, 0.14, p);
+          dYaw = lerp(0.075 + idleBreathYaw, 0.25, p);
+          dPitch = lerp(0.803 + idleBreathPitch, 0.489, p);
+          dDist = lerp(duelIdleDist, peekCloseDist, p);
+        }
+
+        this._duelCamLook.set(dLookX, dLookY, dLookZ);
+        this._duelCamPos.set(
+          dLookX + Math.sin(dYaw) * Math.cos(dPitch) * dDist,
+          dLookY + Math.sin(dPitch) * dDist,
+          dLookZ + Math.cos(dYaw) * Math.cos(dPitch) * dDist
+        );
+
+        this._targetCamLook.copy(this._soloCamLook).lerp(this._duelCamLook, this.smoothDuel);
+        this._targetCamPos.copy(this._soloCamPos).lerp(this._duelCamPos, this.smoothDuel);
+
+        if (!this._camInited) {
+          this.curCamPos.copy(this._targetCamPos);
+          this.curCamLookAt.copy(this._targetCamLook);
+          this._camInited = true;
+        } else {
+          const camDamp = (this.camState === 'peeking' && this.state.isDragging)
+            ? 14.0
+            : (this.camState === 'showdown' ? 6.5 : 9.0);
+          const alpha = 1 - Math.exp(-camDamp * dt);
+          this.curCamPos.lerp(this._targetCamPos, alpha);
+          this.curCamLookAt.lerp(this._targetCamLook, alpha);
+        }
+
+        this.camLookAt.copy(this.curCamLookAt);
+        this.camera.position.copy(this.curCamPos);
+        this.camera.lookAt(this.camLookAt);
+      } else {
+        this.camLookAt.copy(this._soloCamLook);
+        this.camera.position.copy(this._soloCamPos);
+        this.camera.lookAt(this.camLookAt);
+        this.curCamPos.copy(this._soloCamPos);
+        this.curCamLookAt.copy(this._soloCamLook);
+        this._camInited = true;
+      }
+
+      // Compensate exponential fog density in wide 2P views so white porcelain stays pure #F8F6F2
+      if (this.scene && this.scene.fog) {
+        const curDist = this.camera.position.distanceTo(this.camLookAt);
+        this.scene.fog.density = inDuelBlend
+          ? 0.022 * Math.min(1, 13.5 / Math.max(13.5, curDist))
+          : 0.022;
+      }
+
+      // Self cup: centered in solo, RIGHT side (+DUEL_HALF_X) in 2P parallel mode
+      const selfBaseX = lerp(0, DUEL_HALF_X, this.smoothDuel);
       const selfBaseZ = 0;
       this.cupPivot.scale.setScalar(1.0);
-      this.diceGroup.position.set(0, 0, 0);
+      this.diceGroup.position.set(selfBaseX, 0, 0);
       this.diceGroup.scale.setScalar(1.0);
 
       const MAX_TILT_RAD = 1.0472; // 60.0° hard ceiling (within 58°~62°), never flips past top
@@ -2118,15 +2338,17 @@
       const srx = (this.shakeAmp > 0 ? Math.cos(this.time * 31) * this.shakeAmp * 0.10 : 0) +
         (this.selfPokeAmp > 0 ? Math.cos(this.time * 38) * this.selfPokeAmp * 0.08 : 0);
 
-      this.cupPivot.position.set(sx, sy, selfBaseZ + sz);
-      this.cupPivot.rotation.set(srx, -0.14 * (1 - camOpen * 0.45), srz);
+      this.cupPivot.position.set(selfBaseX + sx, sy, selfBaseZ + sz);
+      const selfIdleYaw = lerp(-0.14, -0.10, this.smoothDuel);
+      this.cupPivot.rotation.set(srx, selfIdleYaw * (1 - camOpen * 0.45), srz);
 
       const openFactor = openT;
       if (this.peekLight) {
-        this.peekLight.intensity = openFactor * 0.2;
+        this.peekLight.position.set(selfBaseX, 1.15, 0.45);
+        this.peekLight.intensity = openFactor * 0.12;
       }
       if (this.dieMaterials) {
-        const dieEnv = lerp(0.7, 0.85, Math.min(1, openFactor * 1.35));
+        const dieEnv = lerp(1.1, 1.25, Math.min(1, openFactor * 1.35));
         for (let i = 0; i < this.dieMaterials.length; i++) {
           this.dieMaterials[i].envMapIntensity = dieEnv;
         }
@@ -2134,57 +2356,55 @@
 
       const shScale = 1 + camOpen * 0.24;
       this.cupShadow.scale.set(shScale, shScale, 1);
-      this.cupShadow.position.set(sx * 0.7, 0.01, selfBaseZ + sz * 0.7 - camOpen * 1.25);
+      this.cupShadow.position.set(selfBaseX + sx * 0.7, 0.01, selfBaseZ + sz * 0.7 - camOpen * 1.25);
       this.cupShadow.material.opacity = clamp(1 - camOpen * 0.46, 0.22, 1);
 
-      // Opponent mini cup (0.32x) anchored by Raycaster unprojection of fixed top-right NDC (+0.62, +0.42) onto y=0.15
-      if (this._oppAnchorDirty && this.smoothOpen < 0.04 && !isDualRev) {
-        this.recomputeOpponentAnchor();
-      }
+      // Opponent cup: LEFT parallel full-size (1.0x) porcelain cup at (-DUEL_HALF_X, 0, 0)
       const showOpp = this.smoothDuel > 0.02;
       this.oppCupPivot.visible = showOpp;
       this.oppCupShadow.visible = showOpp;
-      if (this.oppPedestal) this.oppPedestal.visible = showOpp;
-      const oppBaseX = this._oppAnchorPos.x;
-      const oppBaseY = this._oppAnchorPos.y;
-      const oppBaseZ = this._oppAnchorPos.z;
-      const oppScale = 0.32;
+      if (this.oppPedestal) this.oppPedestal.visible = false;
+      const oppBaseX = -DUEL_HALF_X;
+      const oppBaseY = 0;
+      const oppBaseZ = 0;
+      const oppScale = 1.0;
       let oppLiftY = 0;
       const op = this.oppRevealAnim;
       const oppOpen = op * op * (3 - 2 * op);
 
       if (showOpp) {
-        if (this.oppPedestal) this.oppPedestal.position.set(oppBaseX, oppBaseY - 0.06, oppBaseZ);
         this.oppDiceGroup.position.set(oppBaseX, oppBaseY, oppBaseZ);
+        this.oppDiceGroup.scale.setScalar(oppScale);
         this.oppCupPivot.scale.setScalar(oppScale);
 
-        // Opponent peek tilts away from player; formal showdown tilts cleanly on grounded rear-rim hinge
-        oppLiftY = this.smoothOppPeek * 0.28 * (1 - oppOpen);
-        const oppPeekTiltX = this.smoothOppPeek * 0.26 * (1 - oppOpen);
+        // Opponent peek tilts subtly away from viewer (never exposes dice!); formal showdown opens parallel on rear hinge
+        oppLiftY = this.smoothOppPeek * 0.05 * (1 - oppOpen);
+        const oppPeekTiltX = this.smoothOppPeek * 0.16 * (1 - oppOpen);
+        const oppPeekWobble = Math.sin(this.time * 5.5) * 0.025 * this.smoothOppPeek * (1 - oppOpen);
 
-        const osx = this.oppShakeAmp > 0 ? Math.sin(this.time * 46 + 1.3) * this.oppShakeAmp * 0.16 : 0;
-        const osy = this.oppShakeAmp > 0 ? Math.abs(Math.cos(this.time * 39 + 0.7)) * this.oppShakeAmp * 0.09 : 0;
-        const osz = this.oppShakeAmp > 0 ? Math.cos(this.time * 41 + 0.4) * this.oppShakeAmp * 0.08 : 0;
-        const osrz = (this.oppShakeAmp > 0 ? Math.sin(this.time * 35) * this.oppShakeAmp * 0.10 : 0) +
-          (this.oppPokeAmp > 0 ? Math.sin(this.time * 44) * this.oppPokeAmp * 0.12 : 0);
-        const osrx = (this.oppShakeAmp > 0 ? Math.cos(this.time * 30) * this.oppShakeAmp * 0.05 : 0) +
-          (this.oppPokeAmp > 0 ? Math.cos(this.time * 38) * this.oppPokeAmp * 0.07 : 0);
+        const osx = this.oppShakeAmp > 0 ? Math.sin(this.time * 46 + 1.3) * this.oppShakeAmp * 0.32 : 0;
+        const osy = this.oppShakeAmp > 0 ? Math.abs(Math.cos(this.time * 39 + 0.7)) * this.oppShakeAmp * 0.18 : 0;
+        const osz = this.oppShakeAmp > 0 ? Math.cos(this.time * 41 + 0.4) * this.oppShakeAmp * 0.14 : 0;
+        const osrz = (this.oppShakeAmp > 0 ? Math.sin(this.time * 35) * this.oppShakeAmp * 0.15 : 0) +
+          (this.oppPokeAmp > 0 ? Math.sin(this.time * 44) * this.oppPokeAmp * 0.14 : 0);
+        const osrx = (this.oppShakeAmp > 0 ? Math.cos(this.time * 30) * this.oppShakeAmp * 0.09 : 0) +
+          (this.oppPokeAmp > 0 ? Math.cos(this.time * 38) * this.oppPokeAmp * 0.08 : 0);
 
         this.oppCupPivot.position.set(oppBaseX + osx, oppBaseY + oppLiftY + osy, oppBaseZ + osz);
-        this.oppCupPivot.rotation.set(oppPeekTiltX + osrx, Math.PI + 0.36, osrz);
+        this.oppCupPivot.rotation.set(oppPeekTiltX + osrx, 0.10 * (1 - oppOpen * 0.45), osrz + oppPeekWobble);
 
         if (this.oppCupHinge) {
           const ohRotX = -oppOpen * 1.0472;
-          const ohRotZ = -oppOpen * 0.035;
+          const ohRotZ = oppOpen * 0.035;
           this.oppCupHinge.position.y = Math.abs(Math.sin(ohRotZ)) * (CUP_W * 0.46);
-          this.oppCupHinge.position.z = -CUP_D * 0.5 - oppOpen * 0.50;
+          this.oppCupHinge.position.z = -CUP_D * 0.5 - oppOpen * 0.58;
           this.oppCupHinge.rotation.set(ohRotX, 0, ohRotZ);
         }
 
-        const oShScale = oppScale * (1 + this.smoothOppPeek * 0.22 + oppOpen * 0.24);
+        const oShScale = oppScale * (1 + oppOpen * 0.24);
         this.oppCupShadow.scale.set(oShScale, oShScale, 1);
-        this.oppCupShadow.position.set(oppBaseX + osx * 0.7, oppBaseY + 0.005, oppBaseZ + osz * 0.7 - oppOpen * 0.36);
-        this.oppCupShadow.material.opacity = clamp(1 - this.smoothOppPeek * 0.45 - oppOpen * 0.46, 0.18, 1);
+        this.oppCupShadow.position.set(oppBaseX + osx * 0.7, 0.01, oppBaseZ + osz * 0.7 - oppOpen * 1.25);
+        this.oppCupShadow.material.opacity = clamp(1 - this.smoothOppPeek * 0.20 - oppOpen * 0.46, 0.22, 1);
       }
 
       // Self 5 dice: ironclad zero-clipping + progressive reveal light + warm gold match glow on dualReveal
@@ -2254,7 +2474,7 @@
 
       if (this.onGuideUpdate && this.viewW && this.viewH) {
         const frontRimLift = Math.sin(Math.max(0, -hingeRotX)) * CUP_D * 0.55;
-        this._guideVec.set(CUP_W * 0.54, CUP_H * 0.48 + frontRimLift * 0.70, selfBaseZ + 0.35);
+        this._guideVec.set(selfBaseX + CUP_W * 0.54, CUP_H * 0.48 + frontRimLift * 0.70, selfBaseZ + 0.35);
         this._guideVec.project(this.camera);
         const sxPx = (this._guideVec.x * 0.5 + 0.5) * this.viewW;
         const syPx = (-this._guideVec.y * 0.5 + 0.5) * this.viewH;
@@ -2268,12 +2488,12 @@
       }
 
       if (this.onOppPosUpdate && this.viewW && this.viewH) {
-        if (showOpp && !isDualRev && camOpen <= 0.35) {
-          // Anchor compact nameplate right beneath the upper-right mini cup
-          this._oppVec.set(oppBaseX, oppBaseY, oppBaseZ + 0.62);
+        if (showOpp && (isDualRev || camOpen <= 0.35)) {
+          // Anchor compact nameplate right beneath the front edge of the LEFT parallel opponent cup
+          this._oppVec.set(oppBaseX, 0, CUP_D * 0.5 + 0.35);
           this._oppVec.project(this.camera);
-          const ox = clamp((this._oppVec.x * 0.5 + 0.5) * this.viewW, 74, this.viewW - 56);
-          const oy = clamp((-this._oppVec.y * 0.5 + 0.5) * this.viewH, 100, this.viewH * 0.48);
+          const ox = clamp((this._oppVec.x * 0.5 + 0.5) * this.viewW, 60, this.viewW * 0.48);
+          const oy = clamp((-this._oppVec.y * 0.5 + 0.5) * this.viewH, 96, this.viewH * 0.74);
           if (!this._lastOppVis || Math.abs(ox - this._lastOppX) > 0.35 || Math.abs(oy - this._lastOppY) > 0.35) {
             this._lastOppVis = true;
             this._lastOppX = ox;
@@ -2438,6 +2658,15 @@
 
     hitTestSelfCup(clientX, clientY) {
       return this.engine3d ? this.engine3d.hitTestSelfCup(clientX, clientY) : false;
+    }
+
+    getCameraState() {
+      if (!this.engine3d) return { state: 'solo', isDuel: !!this.state.duelMode, openT: 0 };
+      return {
+        state: this.engine3d.camState,
+        isDuel: !!this.state.duelMode,
+        openT: this.engine3d.smoothOpen
+      };
     }
 
     triggerScatter() {

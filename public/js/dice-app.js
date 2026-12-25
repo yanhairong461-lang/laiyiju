@@ -676,11 +676,11 @@
     if (window.DiceAudio) window.DiceAudio.unlock();
 
     const hitOpp = Boolean(state.mode === 'online' && stage && stage.hitTestOpponentCup(e.clientX, e.clientY));
-    const inOppCorner = Boolean(
+    const inOppSide = Boolean(
       state.mode === 'online' &&
       getPrimaryOpponent() &&
-      e.clientX > window.innerWidth * 0.66 &&
-      e.clientY < window.innerHeight * 0.44
+      !state.isRevealed &&
+      e.clientX < window.innerWidth * 0.45
     );
 
     dragState = {
@@ -690,7 +690,7 @@
       startPeek: state.isRevealed ? 1 : state.peekProgress,
       startedRevealed: state.isRevealed,
       mode: null,
-      ignoreDrag: hitOpp || inOppCorner,
+      ignoreDrag: hitOpp || inOppSide,
       lastStripShown: state.peekProgress > PEEK_STRIP_THRESHOLD
     };
     try { stageWrap.setPointerCapture(e.pointerId); } catch (_) {}
