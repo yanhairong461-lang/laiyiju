@@ -739,7 +739,12 @@
       this.lastTs = performance.now();
 
       this.smoothPeek = stateRef.peekProgress || 0;
+      this.smoothTilt = 0;
       this.smoothReveal = stateRef.isRevealed ? 1 : 0;
+      this.revealAnim = stateRef.isRevealed ? 1 : 0;
+      this.oppRevealAnim = stateRef.dualReveal ? 1 : 0;
+      this.closeBounce = 0;
+      this._wasLifted = false;
       this.smoothDuel = stateRef.duelMode ? 1 : 0;
       this.smoothDualReveal = stateRef.dualReveal ? 1 : 0;
       this.smoothOppPeek = stateRef.oppPeek || 0;
@@ -841,6 +846,11 @@
       const rim = new THREE.DirectionalLight(0xffe4b8, 0.32);
       rim.position.set(-6.2, 5.4, -4.8);
       this.scene.add(rim);
+
+      // Progressive warm under-cup reveal light (brightens dice as front mouth flips open)
+      this.peekLight = new THREE.PointLight(0xfff0d2, 0, 5.2, 1.6);
+      this.peekLight.position.set(0, 1.15, 0.45);
+      this.scene.add(this.peekLight);
 
       // Subtle back-right cool-indigo silhouette bounce keeping the shadow side dimensional (not pitch-black)
       const fill = new THREE.DirectionalLight(0x3e66b8, 0.18);
@@ -1108,7 +1118,15 @@
 
     buildCup() {
       const THREE = window.THREE;
+      // Rear-rim hinge pivot architecture: cupPivot sits on tabletop (y=0), cupHinge rotates at bottom-rear rim (z = -CUP_D/2)
+      const HINGE_Z = -CUP_D * 0.5;
       this.cupPivot = new THREE.Group();
+      this.cupHinge = new THREE.Group();
+      this.cupHinge.position.set(0, 0, HINGE_Z);
+      this.cupBody = new THREE.Group();
+      this.cupBody.position.set(0, 0, -HINGE_Z);
+      this.cupHinge.add(this.cupBody);
+      this.cupPivot.add(this.cupHinge);
       this.scene.add(this.cupPivot);
 
       // Warm cream bone-china (#f2e6d0) with refined jade-like porcelain sheen
@@ -1182,7 +1200,7 @@
       cupMesh.position.y = CUP_H / 2 - 0.04;
       cupMesh.castShadow = true;
       cupMesh.receiveShadow = true;
-      this.cupPivot.add(cupMesh);
+      this.cupBody.add(cupMesh);
 
       // Deep dark hollow cup interior (radial pitch-dark #01040c -> #0a152e inner rim)
       const hCanvas = document.createElement('canvas');
@@ -1207,7 +1225,7 @@
       const hollowDisc = new THREE.Mesh(new THREE.CircleGeometry(CUP_W * 0.38, 36), hollowMat);
       hollowDisc.rotation.x = Math.PI / 2;
       hollowDisc.position.y = 0.015;
-      this.cupPivot.add(hollowDisc);
+      this.cupBody.add(hollowDisc);
 
       const rimRing = new THREE.Mesh(
         new THREE.RingGeometry(CUP_W * 0.36, CUP_W * 0.44, 36),
@@ -1215,7 +1233,7 @@
       );
       rimRing.rotation.x = Math.PI / 2;
       rimRing.position.y = 0.012;
-      this.cupPivot.add(rimRing);
+      this.cupBody.add(rimRing);
 
       // Soft recessed drop shadow behind the front coral triangle
       const triShadow = new THREE.Mesh(
@@ -1227,7 +1245,7 @@
         })
       );
       triShadow.position.set(-0.02, CUP_H * 0.54, CUP_D / 2 + 0.003);
-      this.cupPivot.add(triShadow);
+      this.cupBody.add(triShadow);
 
       // Front face (+Z): coral-orange 3D triangle with champagne-gold rim + engraved「来一局」gold plaque
       const goldPts = [[-0.58, -0.72], [0.76, 0], [-0.58, 0.72]];
@@ -1243,7 +1261,7 @@
       goldTri.position.set(-0.08, CUP_H * 0.58, CUP_D / 2 - 0.045);
       goldTri.castShadow = true;
       goldTri.receiveShadow = true;
-      this.cupPivot.add(goldTri);
+      this.cupBody.add(goldTri);
 
       const coralPts = [[-0.54, -0.67], [0.71, 0], [-0.54, 0.67]];
       const coralShape = makeRoundedTriangleShape(coralPts, 0.15);
@@ -1258,7 +1276,7 @@
       coralTri.position.set(-0.08, CUP_H * 0.58, CUP_D / 2 - 0.015);
       coralTri.castShadow = true;
       coralTri.receiveShadow = true;
-      this.cupPivot.add(coralTri);
+      this.cupBody.add(coralTri);
 
       // Soft contact shadow directly behind the front plaque
       const plaqueShadow = new THREE.Mesh(
@@ -1270,7 +1288,7 @@
         })
       );
       plaqueShadow.position.set(0, CUP_H * 0.21, CUP_D / 2 + 0.004);
-      this.cupPivot.add(plaqueShadow);
+      this.cupBody.add(plaqueShadow);
 
       // Front champagne-gold metallic plaque engraved with「来一局」
       const plaqueTex = makePlaqueTexture();
@@ -1287,7 +1305,7 @@
       plaqueMesh.position.set(0, CUP_H * 0.22, CUP_D / 2 - 0.01);
       plaqueMesh.castShadow = true;
       plaqueMesh.receiveShadow = true;
-      this.cupPivot.add(plaqueMesh);
+      this.cupBody.add(plaqueMesh);
 
       // Right face (+X): 3 clean deep-navy concave dots with concave rim AO discs
       const dotAoMat = new THREE.MeshBasicMaterial({
@@ -1305,13 +1323,13 @@
         const dotAo = new THREE.Mesh(dotAoGeo, dotAoMat);
         dotAo.rotation.y = Math.PI / 2;
         dotAo.position.set(CUP_W / 2 + 0.004, dy + 0.025, dz + 0.025);
-        this.cupPivot.add(dotAo);
+        this.cupBody.add(dotAo);
 
         const dot = new THREE.Mesh(new THREE.SphereGeometry(0.24, 28, 22), navyMat);
         dot.scale.set(0.26, 1, 1);
         dot.position.set(CUP_W / 2 - 0.014, dy, dz);
         dot.receiveShadow = true;
-        this.cupPivot.add(dot);
+        this.cupBody.add(dot);
       });
 
       // Top face (+Y): 3 LatheGeometry glossy pawns (center coral-orange, sides midnight navy)
@@ -1346,26 +1364,26 @@
         const well = new THREE.Mesh(wellGeo, wellMat);
         well.rotation.x = -Math.PI / 2;
         well.position.set(p.x, CUP_H - 0.032, p.z);
-        this.cupPivot.add(well);
+        this.cupBody.add(well);
 
         const wellAo = new THREE.Mesh(new THREE.PlaneGeometry(0.92 * p.s, 0.92 * p.s), pawnWellAoMat);
         wellAo.rotation.x = -Math.PI / 2;
         wellAo.position.set(p.x, CUP_H - 0.036, p.z);
-        this.cupPivot.add(wellAo);
+        this.cupBody.add(wellAo);
 
         // Brushed champagne-gold collar bezel around each top pawn socket
         const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.37 * p.s, 0.022, 12, 36), goldMat);
         bezel.rotation.x = Math.PI / 2;
         bezel.position.set(p.x, CUP_H - 0.030, p.z);
         bezel.receiveShadow = true;
-        this.cupPivot.add(bezel);
+        this.cupBody.add(bezel);
 
         const pawn = new THREE.Mesh(pawnGeo, p.mat);
         pawn.scale.setScalar(p.s);
         pawn.position.set(p.x, CUP_H - 0.075, p.z);
         pawn.castShadow = true;
         pawn.receiveShadow = true;
-        this.cupPivot.add(pawn);
+        this.cupBody.add(pawn);
       });
 
       // Back ceramic playing cards fanned diagonally (left Spade, right Heart)
@@ -1433,11 +1451,13 @@
         return group;
       };
 
-      this.cupPivot.add(makeCard(false, -0.92, 0.29, 0.18));
-      this.cupPivot.add(makeCard(true, 0.92, -0.29, -0.18));
+      this.cupBody.add(makeCard(false, -0.92, 0.29, 0.18));
+      this.cupBody.add(makeCard(true, 0.92, -0.29, -0.18));
 
-      // Opponent porcelain cup (cloned geometry with subtle navy triangle & champagne-gold center pawn)
+      // Opponent porcelain cup (cloned with rear-rim hinge hierarchy + subtle navy triangle & champagne-gold center pawn)
       this.oppCupPivot = this.cupPivot.clone(true);
+      this.oppCupHinge = this.oppCupPivot.children[0];
+      this.oppCupBody = this.oppCupHinge ? this.oppCupHinge.children[0] : null;
       this.oppCupPivot.traverse((child) => {
         if (!child.isMesh) return;
         if (child.material === coralMat) {
@@ -1587,15 +1607,54 @@
     update(dt) {
       const isDuel = !!this.state.duelMode;
       const isDualRev = isDuel && !!this.state.dualReveal;
-      const targetPeek = (this.state.isRevealed || isDualRev) ? 1 : this.state.peekProgress;
-      const targetReveal = (this.state.isRevealed || isDualRev) ? 1 : 0;
-      const speed = this.state.isDragging ? 20 : 5.4;
+      const isFormalOpen = !!this.state.isRevealed || isDualRev;
 
-      this.smoothPeek = lerp(this.smoothPeek, targetPeek, 1 - Math.exp(-speed * dt));
-      this.smoothReveal = lerp(this.smoothReveal, targetReveal, 1 - Math.exp(-4.6 * dt));
+      // Peek damping (weighted porcelain follow while dragging, crisp close on release) + single rim-landing rebound
+      if (!isFormalOpen) {
+        const peekSpeed = this.state.isDragging ? 15.5 : 13.5;
+        this.smoothPeek = lerp(this.smoothPeek, this.state.peekProgress, 1 - Math.exp(-peekSpeed * dt));
+        if (this.smoothPeek > 0.14) this._wasLifted = true;
+        if (!this.state.isDragging && this._wasLifted && this.smoothPeek < 0.045) {
+          this._wasLifted = false;
+          this.closeBounce = 1.0;
+        }
+        const tiltTarget = this.state.isDragging ? (this.state.peekTilt || 0) : 0;
+        this.smoothTilt = lerp(this.smoothTilt, tiltTarget, 1 - Math.exp(-14 * dt));
+      } else {
+        this.smoothPeek = lerp(this.smoothPeek, 0, 1 - Math.exp(-14 * dt));
+        this.smoothTilt = lerp(this.smoothTilt, 0, 1 - Math.exp(-14 * dt));
+        this._wasLifted = false;
+        this.closeBounce = 0;
+      }
+      this.closeBounce = Math.max(0, this.closeBounce - dt * 6.5);
+      const bounceAngle = this.closeBounce > 0
+        ? Math.sin(this.closeBounce * Math.PI) * 0.042 * this.closeBounce
+        : 0;
+
+      // Two-stage 0.45s formal open animation (0.34s close)
+      const targetReveal = isFormalOpen ? 1 : 0;
+      if (targetReveal === 1) {
+        this.revealAnim = Math.min(1, this.revealAnim + dt / 0.45);
+      } else {
+        this.revealAnim = Math.max(0, this.revealAnim - dt / 0.34);
+      }
+      if (isDualRev) {
+        this.oppRevealAnim = Math.min(1, this.oppRevealAnim + dt / 0.45);
+      } else {
+        this.oppRevealAnim = Math.max(0, this.oppRevealAnim - dt / 0.32);
+      }
+
+      const p = this.revealAnim;
+      const t1 = clamp(p / 0.44, 0, 1);
+      const e1 = 1 - Math.pow(1 - t1, 3);
+      const t2 = clamp((p - 0.28) / 0.72, 0, 1);
+      const e2 = t2 * t2 * (3 - 2 * t2);
+      const arcY = Math.sin(t2 * Math.PI) * 0.55;
+
+      this.smoothReveal = e2;
       this.smoothDuel = lerp(this.smoothDuel, isDuel ? 1 : 0, 1 - Math.exp(-5.0 * dt));
       this.smoothDualReveal = lerp(this.smoothDualReveal, isDualRev ? 1 : 0, 1 - Math.exp(-4.8 * dt));
-      this.smoothOppPeek = lerp(this.smoothOppPeek, isDualRev ? 1 : (this.state.oppPeek || 0), 1 - Math.exp(-8.5 * dt));
+      this.smoothOppPeek = lerp(this.smoothOppPeek, isDualRev ? 0 : (this.state.oppPeek || 0), 1 - Math.exp(-8.5 * dt));
 
       const targetShake = this.state.shaking ? 1 : 0;
       this.shakeAmp = lerp(this.shakeAmp, targetShake, 1 - Math.exp(-16 * dt));
@@ -1654,15 +1713,24 @@
       );
       this.camera.lookAt(this.camLookAt);
 
-      // Self cup: 100% identical to single-player mode (z = 0, scale = 1.0, zero shrink/offset)
+      // Self cup: rear-rim hinge tilt (peek 0°->60° + ±12° lateral roll) & two-stage diagonal set-aside open
       const selfBaseZ = 0;
       this.cupPivot.scale.setScalar(1.0);
       this.diceGroup.position.set(0, 0, 0);
       this.diceGroup.scale.setScalar(1.0);
 
-      const liftY = this.smoothPeek * 2.55 + this.smoothReveal * 1.48;
-      const tiltX = -this.smoothPeek * 0.22 - this.smoothReveal * 0.08;
-      const tiltZ = -this.smoothPeek * 0.07;
+      const peekAngle = this.smoothPeek * 1.047 + bounceAngle; // 60° max peek
+      const hingeRotX = -Math.max(peekAngle * (1 - e2), e1 * 1.047 - e2 * 0.16);
+      const hingeRotZ = -this.smoothTilt * 0.21 * Math.min(1, this.smoothPeek * 2.2) * (1 - e1) - e1 * 0.14 - e2 * 0.12;
+
+      // Table anti-clipping corner lift + slight rear clearance during hinge tilt
+      this.cupHinge.position.y = Math.abs(Math.sin(hingeRotZ)) * (CUP_W * 0.46);
+      this.cupHinge.position.z = -CUP_D * 0.5 - Math.sin(Math.max(0, -hingeRotX)) * 0.18;
+      this.cupHinge.rotation.set(hingeRotX, 0, hingeRotZ);
+
+      const asideX = e2 * 1.92;
+      const asideY = e2 * 1.32 + arcY;
+      const asideZ = -e2 * 1.78;
 
       const sx = this.shakeAmp > 0 ? Math.sin(this.time * 48) * this.shakeAmp * 0.36 : 0;
       const sy = this.shakeAmp > 0 ? Math.abs(Math.cos(this.time * 40)) * this.shakeAmp * 0.20 : 0;
@@ -1672,17 +1740,27 @@
       const srx = (this.shakeAmp > 0 ? Math.cos(this.time * 31) * this.shakeAmp * 0.10 : 0) +
         (this.selfPokeAmp > 0 ? Math.cos(this.time * 38) * this.selfPokeAmp * 0.08 : 0);
 
-      const selfRevealShiftZ = -this.smoothReveal * 1.38;
-      this.cupPivot.position.set(sx, liftY + sy, selfBaseZ + sz + selfRevealShiftZ);
-      this.cupPivot.rotation.set(tiltX + srx, -0.14 - 0.05 * this.smoothPeek, tiltZ + srz);
+      this.cupPivot.position.set(sx + asideX, sy + asideY, selfBaseZ + sz + asideZ);
+      this.cupPivot.rotation.set(srx, -0.14 - e2 * 0.24, srz);
 
-      const shScale = 1 + this.smoothPeek * 0.28 + this.smoothReveal * 0.24;
+      const openFactor = clamp(Math.max(this.smoothPeek, e1), 0, 1);
+      if (this.peekLight) {
+        this.peekLight.intensity = openFactor * (1 - e2 * 0.35) * 1.35;
+      }
+      if (this.dieMaterials) {
+        const dieEnv = lerp(0.16, 0.54, Math.min(1, openFactor * 1.35));
+        for (let i = 0; i < this.dieMaterials.length; i++) {
+          this.dieMaterials[i].envMapIntensity = dieEnv;
+        }
+      }
+
+      const shScale = 1 + Math.sin(Math.max(0, -hingeRotX)) * 0.20 + e2 * 0.24;
       this.cupShadow.scale.set(shScale, shScale, 1);
-      this.cupShadow.position.set(sx * 0.7, 0.01, selfBaseZ + sz * 0.7 + selfRevealShiftZ * 0.72);
-      this.cupShadow.material.opacity = clamp(1 - this.smoothPeek * 0.6 - this.smoothReveal * 0.34, 0.06, 1);
+      this.cupShadow.position.set(sx * 0.7 + asideX * 0.78, 0.01, selfBaseZ + sz * 0.7 - Math.sin(Math.max(0, -hingeRotX)) * 0.65 + asideZ * 0.78);
+      this.cupShadow.material.opacity = clamp(1 - Math.max(0, -hingeRotX) * 0.35 - e2 * 0.58, 0.05, 1);
 
       // Opponent mini cup (0.32x) anchored by Raycaster unprojection of fixed top-right NDC (+0.62, +0.42) onto y=0.15
-      if (this._oppAnchorDirty && this.smoothPeek < 0.04 && this.smoothReveal < 0.04 && !isDualRev) {
+      if (this._oppAnchorDirty && this.smoothPeek < 0.04 && this.revealAnim < 0.02 && !isDualRev) {
         this.recomputeOpponentAnchor();
       }
       const showOpp = this.smoothDuel > 0.02;
@@ -1694,13 +1772,25 @@
       const oppBaseZ = this._oppAnchorPos.z;
       const oppScale = 0.32;
       let oppLiftY = 0;
+      const op = this.oppRevealAnim;
+      const ot1 = clamp(op / 0.44, 0, 1);
+      const oe1 = 1 - Math.pow(1 - ot1, 3);
+      const ot2 = clamp((op - 0.28) / 0.72, 0, 1);
+      const oe2 = ot2 * ot2 * (3 - 2 * ot2);
+      const oArcY = Math.sin(ot2 * Math.PI) * 0.22;
+
       if (showOpp) {
         if (this.oppPedestal) this.oppPedestal.position.set(oppBaseX, oppBaseY - 0.06, oppBaseZ);
         this.oppDiceGroup.position.set(oppBaseX, oppBaseY, oppBaseZ);
         this.oppCupPivot.scale.setScalar(oppScale);
 
-        oppLiftY = this.smoothOppPeek * (isDualRev ? 2.15 : 0.32);
-        const oppTiltX = isDualRev ? 0.18 * this.smoothDualReveal : (this.smoothOppPeek * 0.26);
+        // Opponent peek tilts away from player (dice stay hidden); formal open uses 2-stage rear-rim hinge flip + set aside
+        const oppAsideX = oe2 * 0.62;
+        const oppAsideY = oe2 * 0.68 + oArcY;
+        const oppAsideZ = -oe2 * 0.78;
+        oppLiftY = this.smoothOppPeek * 0.28 * (1 - oe1) + oppAsideY;
+        const oppPeekTiltX = this.smoothOppPeek * 0.26 * (1 - oe1);
+
         const osx = this.oppShakeAmp > 0 ? Math.sin(this.time * 46 + 1.3) * this.oppShakeAmp * 0.16 : 0;
         const osy = this.oppShakeAmp > 0 ? Math.abs(Math.cos(this.time * 39 + 0.7)) * this.oppShakeAmp * 0.09 : 0;
         const osz = this.oppShakeAmp > 0 ? Math.cos(this.time * 41 + 0.4) * this.oppShakeAmp * 0.08 : 0;
@@ -1708,21 +1798,27 @@
           (this.oppPokeAmp > 0 ? Math.sin(this.time * 44) * this.oppPokeAmp * 0.12 : 0);
         const osrx = (this.oppShakeAmp > 0 ? Math.cos(this.time * 30) * this.oppShakeAmp * 0.05 : 0) +
           (this.oppPokeAmp > 0 ? Math.cos(this.time * 38) * this.oppPokeAmp * 0.07 : 0);
-        const oppShiftZ = -this.smoothDualReveal * 0.85;
 
-        this.oppCupPivot.position.set(oppBaseX + osx, oppBaseY + oppLiftY + osy, oppBaseZ + osz + oppShiftZ);
-        this.oppCupPivot.rotation.set(oppTiltX + osrx, Math.PI + 0.36, osrz);
+        this.oppCupPivot.position.set(oppBaseX + osx + oppAsideX, oppBaseY + oppLiftY + osy, oppBaseZ + osz + oppAsideZ);
+        this.oppCupPivot.rotation.set(oppPeekTiltX + osrx, Math.PI + 0.36 - oe2 * 0.18, osrz);
 
-        const oShScale = oppScale * (1 + this.smoothOppPeek * 0.22 + this.smoothDualReveal * 0.24);
+        if (this.oppCupHinge) {
+          const ohRotX = -oe1 * 1.047 + oe2 * 0.16;
+          const ohRotZ = -oe1 * 0.12 - oe2 * 0.10;
+          this.oppCupHinge.position.y = Math.abs(Math.sin(ohRotZ)) * (CUP_W * 0.46);
+          this.oppCupHinge.position.z = -CUP_D * 0.5 - Math.sin(Math.max(0, -ohRotX)) * 0.18;
+          this.oppCupHinge.rotation.set(ohRotX, 0, ohRotZ);
+        }
+
+        const oShScale = oppScale * (1 + this.smoothOppPeek * 0.22 + oe2 * 0.24);
         this.oppCupShadow.scale.set(oShScale, oShScale, 1);
-        this.oppCupShadow.position.set(oppBaseX + osx * 0.7, oppBaseY + 0.005, oppBaseZ + osz * 0.7 + oppShiftZ * 0.72);
-        this.oppCupShadow.material.opacity = clamp(1 - this.smoothOppPeek * 0.45 - this.smoothDualReveal * 0.4, 0.06, 1);
+        this.oppCupShadow.position.set(oppBaseX + osx * 0.7 + oppAsideX * 0.75, oppBaseY + 0.005, oppBaseZ + osz * 0.7 + oppAsideZ * 0.75);
+        this.oppCupShadow.material.opacity = clamp(1 - this.smoothOppPeek * 0.45 - oe1 * 0.3 - oe2 * 0.5, 0.05, 1);
       }
 
-      // Self 5 dice: ironclad zero-clipping + warm gold match glow on dualReveal
-      const cupLift = this.smoothPeek;
-      const showDice = (cupLift > 0.02 && !this.state.shaking) || isDualRev;
-      const expandT = clamp((cupLift - 0.02) / 0.52, 0, 1);
+      // Self 5 dice: ironclad zero-clipping + progressive reveal light + warm gold match glow on dualReveal
+      const showDice = (openFactor > 0.015 && !this.state.shaking) || isDualRev;
+      const expandT = clamp((openFactor - 0.015) / 0.52, 0, 1);
       const expandSmooth = expandT * expandT * (3 - 2 * expandT);
       const calledFace = this.state.dualCalledFace || 0;
 
@@ -1751,7 +1847,7 @@
           d.mesh.quaternion.copy(d.targetQuat);
         }
         d.ao.scale.setScalar(1 + hop * 0.4);
-        d.ao.material.opacity = clamp((1 - hop * 1.3) * Math.min(1, expandSmooth * 1.5), 0.18, 1);
+        d.ao.material.opacity = clamp((1 - hop * 1.3) * Math.min(1, openFactor * 1.6), 0.18, 1);
         const isMatch = isDualRev && calledFace > 0 && (d.face === calledFace || (calledFace !== 1 && d.face === 1));
         d.glow.visible = isMatch;
         if (isMatch) {
@@ -1760,8 +1856,8 @@
       }
 
       // Opponent 5 dice: STRICTLY hidden unless server-authorized dualReveal === true
-      const showOppDice = isDualRev && this.smoothDualReveal > 0.05;
-      const oppExp = clamp(this.smoothDualReveal * 1.35, 0, 1);
+      const showOppDice = isDualRev && this.oppRevealAnim > 0.05;
+      const oppExp = clamp(this.oppRevealAnim * 1.35, 0, 1);
       const oppExpSmooth = oppExp * oppExp * (3 - 2 * oppExp);
       for (let i = 0; i < this.oppDiceNodes.length; i++) {
         const d = this.oppDiceNodes[i];
@@ -1786,7 +1882,8 @@
       }
 
       if (this.onGuideUpdate && this.viewW && this.viewH) {
-        this._guideVec.set(CUP_W * 0.62, CUP_H * 0.48 + liftY * 0.52, selfBaseZ + 0.35);
+        const frontRimLift = Math.sin(Math.max(0, -hingeRotX)) * CUP_D * 0.55;
+        this._guideVec.set(CUP_W * 0.62, CUP_H * 0.48 + frontRimLift * 0.72, selfBaseZ + 0.35);
         this._guideVec.project(this.camera);
         const sxPx = (this._guideVec.x * 0.5 + 0.5) * this.viewW;
         const syPx = (-this._guideVec.y * 0.5 + 0.5) * this.viewH;
@@ -1800,7 +1897,7 @@
       }
 
       if (this.onOppPosUpdate && this.viewW && this.viewH) {
-        if (showOpp && !isDualRev) {
+        if (showOpp && !isDualRev && e2 <= 0.35) {
           // Anchor compact nameplate right beneath the upper-right mini cup
           this._oppVec.set(oppBaseX, oppBaseY, oppBaseZ + 0.62);
           this._oppVec.project(this.camera);
@@ -1842,6 +1939,7 @@
         diceValues: initDice,
         layout: computeDiceLayout(Math.max(1, initDice.length)),
         peekProgress: 0,
+        peekTilt: 0,
         isRevealed: false,
         isDragging: false,
         shaking: false,
@@ -1917,8 +2015,9 @@
       }
     }
 
-    setPeekProgress(p, isDragging = false) {
+    setPeekProgress(p, isDragging = false, tilt = 0) {
       this.state.peekProgress = clamp(p, 0, 1);
+      this.state.peekTilt = clamp(Number(tilt) || 0, -1, 1);
       this.state.isDragging = !!isDragging;
     }
 

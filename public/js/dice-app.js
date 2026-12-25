@@ -571,9 +571,9 @@
   }
 
   /* ====== Core Actions: Peek / Reveal / Shake ====== */
-  function setPeek(p, isDragging = false) {
+  function setPeek(p, isDragging = false, lateralTilt = 0) {
     state.peekProgress = Math.max(0, Math.min(1, p));
-    stage.setPeekProgress(state.peekProgress, isDragging);
+    stage.setPeekProgress(state.peekProgress, isDragging, lateralTilt);
     updatePeekGuide(isDragging && state.peekProgress > 0.04, state.peekProgress);
     renderMiniDiceStrip();
     emitMyPeek(state.peekProgress);
@@ -675,12 +675,21 @@
     if (isOverlayOpen()) return;
     if (window.DiceAudio) window.DiceAudio.unlock();
 
+    const hitOpp = Boolean(state.mode === 'online' && stage && stage.hitTestOpponentCup(e.clientX, e.clientY));
+    const inOppCorner = Boolean(
+      state.mode === 'online' &&
+      getPrimaryOpponent() &&
+      e.clientX > window.innerWidth * 0.66 &&
+      e.clientY < window.innerHeight * 0.44
+    );
+
     dragState = {
       id: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
       startPeek: state.isRevealed ? 1 : state.peekProgress,
       mode: null,
+      ignoreDrag: hitOpp || inOppCorner,
       lastStripShown: state.peekProgress > PEEK_STRIP_THRESHOLD
     };
     try { stageWrap.setPointerCapture(e.pointerId); } catch (_) {}
@@ -688,6 +697,7 @@
 
   stageWrap.addEventListener('pointermove', (e) => {
     if (!dragState || e.pointerId !== dragState.id) return;
+    if (dragState.ignoreDrag) return;
     const dx = e.clientX - dragState.startX;
     const dy = e.clientY - dragState.startY;
     const dist = Math.hypot(dx, dy);
@@ -699,10 +709,13 @@
         dragState = null;
         return;
       }
-      if (Math.abs(dy) >= Math.abs(dx) * 1.15) {
+      if (!state.isRevealed && dy < -6 && Math.abs(dy) >= Math.abs(dx) * 0.55) {
         dragState.mode = 'peek';
         if (state.isShaking) stopShaking(false);
-      } else if (Math.abs(dx) >= 24 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+      } else if (state.isRevealed && dy > 8 && Math.abs(dy) >= Math.abs(dx) * 0.65) {
+        dragState.mode = 'peek';
+        if (state.isShaking) stopShaking(false);
+      } else if (Math.abs(dx) >= 30 && Math.abs(dx) > Math.abs(dy) * 1.85 && Math.abs(dy) < 22) {
         dragState.mode = 'swipe-shake';
         triggerAutoShake(AUTO_SHAKE_MS);
         dragState = null;
@@ -711,14 +724,15 @@
     }
 
     if (dragState && dragState.mode === 'peek') {
-      const span = Math.max(150, Math.min(280, window.innerHeight * 0.34));
-      const nextP = dragState.startPeek + (-dy / span);
+      const span = Math.max(145, Math.min(260, window.innerHeight * 0.32));
+      const nextP = Math.max(0, Math.min(1, dragState.startPeek + (-dy / span)));
+      const lateralTilt = Math.max(-1, Math.min(1, dx / Math.max(90, window.innerWidth * 0.28)));
       if (state.isRevealed && nextP < 0.98) {
         state.isRevealed = false;
         stage.setRevealed(false);
         updateRevealButton();
       }
-      setPeek(nextP, true);
+      setPeek(nextP, true, lateralTilt);
 
       const nowShown = state.peekProgress > PEEK_STRIP_THRESHOLD;
       if (nowShown && !dragState.lastStripShown && window.DiceAudio) {
@@ -745,13 +759,15 @@
       }
     }
     if (dragState.mode === 'peek') {
-      if (state.peekProgress >= PEEK_LOCK_THRESHOLD) {
-        setRevealed(true, true);
-      } else {
-        setPeek(0, false);
-        updateRevealButton();
-        if (window.DiceAudio) window.DiceAudio.feltThud(0.7);
-      }
+      const closedFrom = state.peekProgress;
+      setPeek(0, false, 0);
+      updateRevealButton();
+      const thudDelay = Math.round(Math.max(35, Math.min(130, closedFrom * 125)));
+      setTimeout(() => {
+        if (!state.isRevealed && (!dragState || dragState.mode !== 'peek') && window.DiceAudio) {
+          window.DiceAudio.feltThud(Math.max(0.55, Math.min(1.0, 0.55 + closedFrom * 0.45)));
+        }
+      }, thudDelay);
     }
     dragState = null;
   };
