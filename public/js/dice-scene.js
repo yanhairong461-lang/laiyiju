@@ -273,7 +273,16 @@
             const ang = (s / segs) * Math.PI * 2;
             const u = pu + Math.cos(ang) * rUv * rf;
             const v = pv + Math.sin(ang) * rUv * rf;
-            verts.push(projectToRounded(f, u, v));
+            const pv3 = projectToRounded(f, u, v);
+            // Concave bowl shading: tilt normals toward pip center so the dimple catches light like a glazed recess
+            const rWorld = rUv * size;
+            const k = 0.95 / rWorld;
+            const tnx = pv3[3] - (pv3[0] - center[0]) * k;
+            const tny = pv3[4] - (pv3[1] - center[1]) * k;
+            const tnz = pv3[5] - (pv3[2] - center[2]) * k;
+            const tl = Math.hypot(tnx, tny, tnz) || 1;
+            pv3[3] = tnx / tl; pv3[4] = tny / tl; pv3[5] = tnz / tl;
+            verts.push(pv3);
           }
           return verts;
         });
@@ -1141,9 +1150,9 @@
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       this.renderer.outputEncoding = THREE.sRGBEncoding;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 1.03;
+      this.renderer.toneMappingExposure = 0.95;
       this.renderer.shadowMap.enabled = true;
-      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      this.renderer.shadowMap.type = THREE.VSMShadowMap;
       this.renderer.setClearColor(0x030d28, 1);
 
       this.mountEl.innerHTML = '';
@@ -1179,14 +1188,12 @@
       });
 
       // Sculpted ~3:1 studio lighting with warm cream bounce (no flat over-exposure)
-      const hemi = new THREE.HemisphereLight(0xfff9f0, 0xe8d9c2, 0.30);
+      const hemi = new THREE.HemisphereLight(0xffffff, 0xe8edf5, 0.55);
       this.scene.add(hemi);
-      const ambient = new THREE.AmbientLight(0xfff6e8, 0.10);
-      this.scene.add(ambient);
 
-      // Main warm key light from upper-left-front
-      const key = new THREE.DirectionalLight(0xfff5e6, 1.65);
-      key.position.set(-4.8, 8.4, 5.2);
+      // Strong main key (~4:1 key-to-sky ratio) from upper-left-front 45 degrees
+      const key = new THREE.DirectionalLight(0xfffaf2, 2.4);
+      key.position.set(-5.4, 7.6, 6.2);
       key.castShadow = true;
       key.shadow.mapSize.set(2048, 2048);
       key.shadow.camera.near = 1;
@@ -1197,19 +1204,20 @@
       key.shadow.camera.top = sc;
       key.shadow.camera.bottom = -sc;
       key.shadow.bias = -0.0004;
-      key.shadow.normalBias = 0.02;
-      key.shadow.radius = 2.6;
+      key.shadow.normalBias = 0.025;
+      key.shadow.radius = 4;
+      key.shadow.blurSamples = 16;
       this.scene.add(key);
 
       // Overhead warm SpotLight for subtle tabletop pool (shifted left to reinforce chiaroscuro)
-      const spot = new THREE.SpotLight(0xfff4e4, 0.55, 34, Math.PI / 4.2, 0.80, 1.35);
+      const spot = new THREE.SpotLight(0xfff4e4, 0.22, 34, Math.PI / 4.2, 0.80, 1.35);
       spot.position.set(-2.2, 11.2, 4.4);
       spot.target.position.set(0, 0.6, 0);
       this.scene.add(spot);
       this.scene.add(spot.target);
 
       // Warm back-left rim light carving the left silhouette edge
-      const rim = new THREE.DirectionalLight(0xfff0dc, 0.42);
+      const rim = new THREE.DirectionalLight(0xfff0dc, 0.30);
       rim.position.set(-6.2, 5.4, -4.8);
       this.scene.add(rim);
 
@@ -1219,7 +1227,7 @@
       this.scene.add(this.peekLight);
 
       // Subtle back-right warm-cream silhouette bounce keeping shadow faces warm and sculpted
-      const fill = new THREE.DirectionalLight(0xffeed8, 0.18);
+      const fill = new THREE.DirectionalLight(0xffeed8, 0.06);
       fill.position.set(6.2, 1.8, -2.6);
       this.scene.add(fill);
 
@@ -1406,18 +1414,18 @@
         const { map, bumpMap } = makeDieFaceTextures(face);
         return new THREE.MeshPhysicalMaterial({
           map,
-          color: new THREE.Color(0xF4EFE6).convertSRGBToLinear(),
+          color: new THREE.Color(0xf7f4ee).convertSRGBToLinear(),
           bumpMap,
-          bumpScale: 0.048,
-          roughness: 0.16,
+          bumpScale: 0.07,
+          roughness: 0.14,
           metalness: 0.0,
           emissive: new THREE.Color(0x000000),
           emissiveIntensity: 0.0,
           clearcoat: 1.0,
-          clearcoatRoughness: 0.06,
+          clearcoatRoughness: 0.05,
           ior: 1.54,
           reflectivity: 0.9,
-          envMapIntensity: 1.0
+          envMapIntensity: 0.85
         });
       });
 
@@ -1446,7 +1454,7 @@
         polygonOffsetUnits: -1
       });
 
-      const dieShadowTex = makeShadowDiscTexture(0.74);
+      const dieShadowTex = makeShadowDiscTexture(0.88);
       const matchGlowTex = makeGoldDustTexture();
       const makeDieNode = (parentGroup) => {
         const pivot = new THREE.Group();
@@ -2115,10 +2123,10 @@
 
       const openFactor = openT;
       if (this.peekLight) {
-        this.peekLight.intensity = openFactor * 0.55;
+        this.peekLight.intensity = openFactor * 0.2;
       }
       if (this.dieMaterials) {
-        const dieEnv = lerp(0.58, 1.02, Math.min(1, openFactor * 1.35));
+        const dieEnv = lerp(0.7, 0.85, Math.min(1, openFactor * 1.35));
         for (let i = 0; i < this.dieMaterials.length; i++) {
           this.dieMaterials[i].envMapIntensity = dieEnv;
         }
