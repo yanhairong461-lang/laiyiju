@@ -204,6 +204,111 @@
     return geom;
   }
 
+  function createDiePipGeometries(size, radius) {
+    const THREE = window.THREE;
+    const H = size / 2;
+    const r = Math.min(radius, H);
+    const inner = H - r;
+    const surfaceOffset = 0.0022;
+    const rings = [0.38, 0.74, 1.0];
+    const segs = 24;
+
+    // Exact THREE.BoxGeometry r128 UV-to-3D basis matching faceOrder = [3, 4, 1, 6, 2, 5]
+    const faces = [
+      { face: 3, v0: [H, H, H], du: [0, 0, -size], dv: [0, -size, 0], n: [1, 0, 0] },
+      { face: 4, v0: [-H, H, -H], du: [0, 0, size], dv: [0, -size, 0], n: [-1, 0, 0] },
+      { face: 1, v0: [-H, H, -H], du: [size, 0, 0], dv: [0, 0, size], n: [0, 1, 0] },
+      { face: 6, v0: [-H, -H, H], du: [size, 0, 0], dv: [0, 0, -size], n: [0, -1, 0] },
+      { face: 2, v0: [-H, H, H], du: [size, 0, 0], dv: [0, -size, 0], n: [0, 0, 1] },
+      { face: 5, v0: [H, H, -H], du: [-size, 0, 0], dv: [0, -size, 0], n: [0, 0, -1] }
+    ];
+
+    const redPos = [];
+    const redNorm = [];
+    const bluePos = [];
+    const blueNorm = [];
+
+    const projectToRounded = (f, u, v) => {
+      const px = f.v0[0] + f.du[0] * u + f.dv[0] * v;
+      const py = f.v0[1] + f.du[1] * u + f.dv[1] * v;
+      const pz = f.v0[2] + f.du[2] * u + f.dv[2] * v;
+      const cx = clamp(px, -inner, inner);
+      const cy = clamp(py, -inner, inner);
+      const cz = clamp(pz, -inner, inner);
+      const dx = px - cx;
+      const dy = py - cy;
+      const dz = pz - cz;
+      const len = Math.hypot(dx, dy, dz) || 1;
+      const nx = dx / len;
+      const ny = dy / len;
+      const nz = dz / len;
+      const dist = r + surfaceOffset;
+      return [cx + nx * dist, cy + ny * dist, cz + nz * dist, nx, ny, nz];
+    };
+
+    const pushTri = (posArr, normArr, a, b, c, flip) => {
+      const p1 = flip ? c : b;
+      const p2 = flip ? b : c;
+      posArr.push(a[0], a[1], a[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
+      normArr.push(a[3], a[4], a[5], p1[3], p1[4], p1[5], p2[3], p2[4], p2[5]);
+    };
+
+    faces.forEach((f) => {
+      const cx = f.du[1] * f.dv[2] - f.du[2] * f.dv[1];
+      const cy = f.du[2] * f.dv[0] - f.du[0] * f.dv[2];
+      const cz = f.du[0] * f.dv[1] - f.du[1] * f.dv[0];
+      const flip = (cx * f.n[0] + cy * f.n[1] + cz * f.n[2]) < 0;
+
+      const isOne = f.face === 1;
+      const rUv = isOne ? 0.175 : 0.104;
+      const posArr = isOne ? redPos : bluePos;
+      const normArr = isOne ? redNorm : blueNorm;
+      const pips = PIP_MAP[f.face] || [];
+
+      pips.forEach(([pu, pv]) => {
+        const center = projectToRounded(f, pu, pv);
+        const ringVerts = rings.map((rf) => {
+          const verts = [];
+          for (let s = 0; s < segs; s++) {
+            const ang = (s / segs) * Math.PI * 2;
+            const u = pu + Math.cos(ang) * rUv * rf;
+            const v = pv + Math.sin(ang) * rUv * rf;
+            verts.push(projectToRounded(f, u, v));
+          }
+          return verts;
+        });
+
+        const innerRing = ringVerts[0];
+        for (let s = 0; s < segs; s++) {
+          const sNext = (s + 1) % segs;
+          pushTri(posArr, normArr, center, innerRing[s], innerRing[sNext], flip);
+        }
+
+        for (let ri = 0; ri < ringVerts.length - 1; ri++) {
+          const r0 = ringVerts[ri];
+          const r1 = ringVerts[ri + 1];
+          for (let s = 0; s < segs; s++) {
+            const sNext = (s + 1) % segs;
+            pushTri(posArr, normArr, r0[s], r1[s], r1[sNext], flip);
+            pushTri(posArr, normArr, r0[s], r1[sNext], r0[sNext], flip);
+          }
+        }
+      });
+    });
+
+    const buildGeo = (posArr, normArr) => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(normArr, 3));
+      return geo;
+    };
+
+    return {
+      redGeo: buildGeo(redPos, redNorm),
+      blueGeo: buildGeo(bluePos, blueNorm)
+    };
+  }
+
   function buildRoundedSquareRing(halfW, cornerR, segsSide, segsCorner) {
     const hw = Math.max(0.0005, halfW);
     const cr = clamp(cornerR, 0, hw);
@@ -825,16 +930,16 @@
       g.arc(cx, cy, r * 1.24, 0, Math.PI * 2);
       g.fill();
 
-      // Rich enamel concave dimple (#d9431a for 1, #0b1a36 for 2-6)
-      const pg = g.createRadialGradient(cx + r * 0.16, cy + r * 0.18, r * 0.08, cx, cy, r);
+      // Deepen underlying painted pip so zero milky ring peeks around 3D pip meshes
+      const pg = g.createRadialGradient(cx + r * 0.14, cy + r * 0.16, r * 0.08, cx, cy, r);
       if (isOne) {
-        pg.addColorStop(0, '#e8562a');
-        pg.addColorStop(0.52, '#d9431a');
-        pg.addColorStop(1, '#8a2206');
+        pg.addColorStop(0, '#C81E17');
+        pg.addColorStop(0.65, '#A91712');
+        pg.addColorStop(1, '#7A0B05');
       } else {
-        pg.addColorStop(0, '#163162');
-        pg.addColorStop(0.52, '#0b1a36');
-        pg.addColorStop(1, '#040a18');
+        pg.addColorStop(0, '#0D1E45');
+        pg.addColorStop(0.65, '#0A193B');
+        pg.addColorStop(1, '#050D22');
       }
       g.fillStyle = pg;
       g.beginPath();
@@ -846,18 +951,6 @@
       g.beginPath();
       g.arc(cx, cy, r * 0.94, Math.PI * 0.95, Math.PI * 1.65);
       g.stroke();
-
-      g.strokeStyle = isOne ? 'rgba(255, 224, 204, 0.52)' : 'rgba(135, 178, 245, 0.40)';
-      g.lineWidth = 4.2;
-      g.beginPath();
-      g.arc(cx, cy, r * 0.86, Math.PI * 0.1, Math.PI * 0.62);
-      g.stroke();
-
-      // Tiny crisp glazed enamel catchlight dot on lower-right inner slope
-      g.fillStyle = isOne ? 'rgba(255, 245, 232, 0.48)' : 'rgba(180, 212, 255, 0.34)';
-      g.beginPath();
-      g.arc(cx + r * 0.34, cy + r * 0.36, Math.max(3.5, r * 0.13), 0, Math.PI * 2);
-      g.fill();
 
       const bg = b.createRadialGradient(cx, cy, r * 0.12, cx, cy, r * 1.08);
       bg.addColorStop(0, '#080808');
@@ -1326,6 +1419,31 @@
         });
       });
 
+      // Dedicated deep matte-enamel pip materials suppressing studio white env glare
+      const { redGeo, blueGeo } = createDiePipGeometries(DIE_SIZE, 0.175);
+      this.bluePipMat = new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color(0x0A193B).convertSRGBToLinear(),
+        metalness: 0.0,
+        roughness: 0.50,
+        clearcoat: 0.0,
+        envMapIntensity: 0.07,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1
+      });
+      this.redPipMat = new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color(0xC81E17).convertSRGBToLinear(),
+        metalness: 0.0,
+        roughness: 0.45,
+        clearcoat: 0.0,
+        envMapIntensity: 0.07,
+        emissive: new THREE.Color(0x7a0b05).convertSRGBToLinear(),
+        emissiveIntensity: 0.15,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1
+      });
+
       const dieShadowTex = makeShadowDiscTexture(0.74);
       const matchGlowTex = makeGoldDustTexture();
       const makeDieNode = (parentGroup) => {
@@ -1334,6 +1452,14 @@
         mesh.position.y = DIE_HALF;
         mesh.castShadow = true;
         mesh.receiveShadow = true;
+        const bluePips = new THREE.Mesh(blueGeo, this.bluePipMat);
+        bluePips.castShadow = false;
+        bluePips.receiveShadow = true;
+        mesh.add(bluePips);
+        const redPip = new THREE.Mesh(redGeo, this.redPipMat);
+        redPip.castShadow = false;
+        redPip.receiveShadow = false;
+        mesh.add(redPip);
         pivot.add(mesh);
 
         const ao = new THREE.Mesh(
@@ -1427,6 +1553,16 @@
         envMapIntensity: 0.55
       });
 
+      // Calibrated saturated orange for cup front triangle (suppress white studio glare)
+      const frontTriMat = new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color(0xE85620).convertSRGBToLinear(),
+        roughness: 0.34,
+        metalness: 0.02,
+        clearcoat: 0.12,
+        clearcoatRoughness: 0.22,
+        envMapIntensity: 0.17
+      });
+
       // Deep midnight navy (#0b1a36)
       const navyMat = new THREE.MeshPhysicalMaterial({
         color: new THREE.Color(0x0b1a36).convertSRGBToLinear(),
@@ -1484,7 +1620,7 @@
         bevelSize: 0.032,
         bevelSegments: 5
       });
-      const coralTri = new THREE.Mesh(coralTriGeo, coralMat);
+      const coralTri = new THREE.Mesh(coralTriGeo, frontTriMat);
       coralTri.position.set(-0.08, CUP_H * 0.56, CUP_D / 2 - 0.015);
       coralTri.castShadow = true;
       coralTri.receiveShadow = true;
@@ -1673,7 +1809,7 @@
       this.oppCupBody = this.oppCupHinge ? this.oppCupHinge.children[0] : null;
       this.oppCupPivot.traverse((child) => {
         if (!child.isMesh) return;
-        if (child.material === coralMat) {
+        if (child.material === coralMat || child.material === frontTriMat) {
           // Distinguish opponent cup: center pawn -> champagne gold, front triangle -> midnight navy
           child.material = (child.geometry === pawnGeo) ? goldMat : navyMat;
         }
