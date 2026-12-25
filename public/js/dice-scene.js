@@ -389,30 +389,30 @@
 
       let r = 1.0, g = 1.0, b = 1.0;
       if (st.part === 'outer' || st.part === 'outerLip') {
-        // Exterior grounded velvet skirt & soft right-side studio shading
+        // Exterior soft warm grounding & gentle right-side depth (no dirty gray)
         const skirtFade = st.part === 'outerLip' ? (1 - st.lipBlend * 1.4) : 1.0;
-        if (y < height * 0.32 && skirtFade > 0) {
-          const t = clamp((height * 0.32 - y) / (height * 0.32), 0, 1) * clamp(skirtFade, 0, 1);
+        if (y < height * 0.30 && skirtFade > 0) {
+          const t = clamp((height * 0.30 - y) / (height * 0.30), 0, 1) * clamp(skirtFade, 0, 1);
           const s = t * t * (3 - 2 * t);
-          r = lerp(1.0, 0.62, s);
-          g = lerp(1.0, 0.64, s);
-          b = lerp(1.0, 0.70, s);
+          r = lerp(1.0, 0.84, s);
+          g = lerp(1.0, 0.83, s);
+          b = lerp(1.0, 0.82, s);
         }
         if (x > 0) {
           const sx = clamp(x / hwOut, 0, 1);
           const s = sx * sx * (3 - 2 * sx);
-          r *= lerp(1.0, 0.74, s);
-          g *= lerp(1.0, 0.75, s);
-          b *= lerp(1.0, 0.79, s);
+          r *= lerp(1.0, 0.88, s);
+          g *= lerp(1.0, 0.87, s);
+          b *= lerp(1.0, 0.86, s);
         }
       } else {
-        // Unified warm-white bone-china interior: NO black/grey/blue paint, only gentle natural ceramic ambient falloff
+        // Unified warm milk-white ceramic interior: clean cream bounce with zero gray tint
         const d = st.depthT || 0;
         const soft = d * d * (3 - 2 * d);
-        const atten = lerp(0.98, 0.85, soft);
+        const atten = lerp(0.99, 0.91, soft);
         r = atten;
-        g = atten * 0.992;
-        b = atten * 0.982;
+        g = atten * 0.993;
+        b = atten * 0.985;
       }
       colors.push(r, g, b);
     };
@@ -787,11 +787,11 @@
     cBump.height = size;
     const b = cBump.getContext('2d');
 
-    // Warm cream ivory bone-china (#f2e6d0) with subtle rounded-edge bevel highlight
+    // Warm milk-white bone-china (#fffdf7) with subtle rounded-edge bevel highlight
     const baseGrad = g.createRadialGradient(size * 0.42, size * 0.38, size * 0.08, size * 0.5, size * 0.5, size * 0.76);
-    baseGrad.addColorStop(0, '#f8f0e2');
-    baseGrad.addColorStop(0.68, '#f2e6d0');
-    baseGrad.addColorStop(1, '#dfd0b4');
+    baseGrad.addColorStop(0, '#fffefb');
+    baseGrad.addColorStop(0.68, '#fffaf0');
+    baseGrad.addColorStop(1, '#f3e7d4');
     g.fillStyle = baseGrad;
     g.fillRect(0, 0, size, size);
 
@@ -1045,7 +1045,7 @@
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       this.renderer.outputEncoding = THREE.sRGBEncoding;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 0.98;
+      this.renderer.toneMappingExposure = 1.18;
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       this.renderer.setClearColor(0x030d28, 1);
@@ -1082,14 +1082,14 @@
         envMapIntensity: 1.1
       });
 
-      // Chiaroscuro bounce: warm top sky, deep navy velvet bottom bounce + minimal ambient fill
-      const hemi = new THREE.HemisphereLight(0xfff2dc, 0x0b1c45, 0.28);
+      // Warm-white sky + soft warm-cream ground bounce so cup interior & shadow faces stay bright cream, never gray
+      const hemi = new THREE.HemisphereLight(0xfffaf0, 0xf3e4cc, 0.58);
       this.scene.add(hemi);
-      const ambient = new THREE.AmbientLight(0xfff5e8, 0.08);
+      const ambient = new THREE.AmbientLight(0xfff8ee, 0.28);
       this.scene.add(ambient);
 
-      // Main warm key light from upper-left-front so front/top glow while right (+X) falls into shadow side
-      const key = new THREE.DirectionalLight(0xfff0d8, 1.85);
+      // Main warm key light from upper-left-front
+      const key = new THREE.DirectionalLight(0xfff3de, 1.55);
       key.position.set(-4.8, 8.4, 5.2);
       key.castShadow = true;
       key.shadow.mapSize.set(2048, 2048);
@@ -1122,9 +1122,9 @@
       this.peekLight.position.set(0, 1.15, 0.45);
       this.scene.add(this.peekLight);
 
-      // Subtle back-right cool-indigo silhouette bounce keeping the shadow side dimensional (not pitch-black)
-      const fill = new THREE.DirectionalLight(0x3e66b8, 0.18);
-      fill.position.set(6.2, 1.4, -2.6);
+      // Subtle back-right warm-cream silhouette bounce keeping shadow faces warm and clean
+      const fill = new THREE.DirectionalLight(0xffeed8, 0.30);
+      fill.position.set(6.2, 1.8, -2.6);
       this.scene.add(fill);
 
       this.buildGoldDust();
@@ -1306,19 +1306,23 @@
 
       const geom = createRoundedBoxGeometry(DIE_SIZE, DIE_SIZE, DIE_SIZE, 0.175, 8);
       const faceOrder = [3, 4, 1, 6, 2, 5];
-      const porcelainSheen = new THREE.Color(0xfff0d6).convertSRGBToLinear().multiplyScalar(0.14);
+      const porcelainSheen = new THREE.Color(0xfff6e8).convertSRGBToLinear().multiplyScalar(0.18);
+      const warmDieEmissive = new THREE.Color(0xfff6e8).convertSRGBToLinear();
       this.dieMaterials = faceOrder.map((face) => {
         const { map, bumpMap } = makeDieFaceTextures(face);
         return new THREE.MeshPhysicalMaterial({
           map,
+          color: new THREE.Color(0xfffdf7).convertSRGBToLinear(),
           bumpMap,
           bumpScale: 0.044,
-          roughness: 0.24,
+          roughness: 0.28,
           metalness: 0.0,
-          clearcoat: 0.58,
-          clearcoatRoughness: 0.11,
+          emissive: warmDieEmissive,
+          emissiveIntensity: 0.09,
+          clearcoat: 0.55,
+          clearcoatRoughness: 0.12,
           sheen: porcelainSheen,
-          envMapIntensity: 0.52
+          envMapIntensity: 0.58
         });
       });
 
@@ -1400,15 +1404,17 @@
       this.cupPivot.add(this.cupHinge);
       this.scene.add(this.cupPivot);
 
-      // Warm cream bone-china (#f2e6d0) with refined jade-like porcelain sheen
+      // Pure warm milk-white ceramic (#fffdf7) with zero metalness & gentle warm emissive shadow lift
       const ceramicMat = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(0xf2e6d0).convertSRGBToLinear(),
-        roughness: 0.24,
+        color: new THREE.Color(0xfffdf7).convertSRGBToLinear(),
+        roughness: 0.28,
         metalness: 0.0,
-        clearcoat: 0.58,
-        clearcoatRoughness: 0.11,
-        sheen: new THREE.Color(0xfff0d6).convertSRGBToLinear().multiplyScalar(0.14),
-        envMapIntensity: 0.52
+        emissive: new THREE.Color(0xfff6e8).convertSRGBToLinear(),
+        emissiveIntensity: 0.10,
+        clearcoat: 0.55,
+        clearcoatRoughness: 0.12,
+        sheen: new THREE.Color(0xfff6e8).convertSRGBToLinear().multiplyScalar(0.18),
+        envMapIntensity: 0.62
       });
 
       // Rich high-saturation coral-orange (#d9431a)
@@ -1967,7 +1973,7 @@
         this.peekLight.intensity = openFactor * 1.35;
       }
       if (this.dieMaterials) {
-        const dieEnv = lerp(0.16, 0.54, Math.min(1, openFactor * 1.35));
+        const dieEnv = lerp(0.38, 0.66, Math.min(1, openFactor * 1.35));
         for (let i = 0; i < this.dieMaterials.length; i++) {
           this.dieMaterials[i].envMapIntensity = dieEnv;
         }
