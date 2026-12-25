@@ -494,30 +494,23 @@
 
       let r = 1.0, g = 1.0, b = 1.0;
       if (st.part === 'outer' || st.part === 'outerLip') {
-        // Exterior soft warm grounding & gentle right-side depth (no dirty gray)
+        // Subtle warm bottom grounding only; real 3:1 studio light sculpts sides naturally
         const skirtFade = st.part === 'outerLip' ? (1 - st.lipBlend * 1.4) : 1.0;
-        if (y < height * 0.30 && skirtFade > 0) {
-          const t = clamp((height * 0.30 - y) / (height * 0.30), 0, 1) * clamp(skirtFade, 0, 1);
+        if (y < height * 0.24 && skirtFade > 0) {
+          const t = clamp((height * 0.24 - y) / (height * 0.24), 0, 1) * clamp(skirtFade, 0, 1);
           const s = t * t * (3 - 2 * t);
-          r = lerp(1.0, 0.84, s);
-          g = lerp(1.0, 0.83, s);
-          b = lerp(1.0, 0.82, s);
-        }
-        if (x > 0) {
-          const sx = clamp(x / hwOut, 0, 1);
-          const s = sx * sx * (3 - 2 * sx);
-          r *= lerp(1.0, 0.88, s);
-          g *= lerp(1.0, 0.87, s);
-          b *= lerp(1.0, 0.86, s);
+          r = lerp(1.0, 0.94, s);
+          g = lerp(1.0, 0.935, s);
+          b = lerp(1.0, 0.925, s);
         }
       } else {
-        // Unified warm milk-white ceramic interior: clean cream bounce with zero gray tint
+        // Warm cream ceramic interior cavity depth gradient
         const d = st.depthT || 0;
         const soft = d * d * (3 - 2 * d);
-        const atten = lerp(0.99, 0.91, soft);
+        const atten = lerp(0.98, 0.85, soft);
         r = atten;
-        g = atten * 0.993;
-        b = atten * 0.985;
+        g = atten * 0.988;
+        b = atten * 0.972;
       }
       colors.push(r, g, b);
     };
@@ -550,6 +543,10 @@
     }
 
     // Quad strips across all profile stations (exact CCW front-face winding on both exterior & interior!)
+    let splitStation = stations.findIndex((st) => st.part === 'innerLip' || st.part === 'inner');
+    if (splitStation < 1) splitStation = stations.length - 1;
+    let outerIndexCount = 0;
+
     for (let s = 0; s < stations.length - 1; s++) {
       const r0 = ringStarts[s];
       const r1 = ringStarts[s + 1];
@@ -560,6 +557,9 @@
         const c = r1 + k;
         const d = r1 + kNext;
         indices.push(a, b, c, b, d, c);
+      }
+      if (s === splitStation - 1) {
+        outerIndexCount = indices.length;
       }
     }
 
@@ -575,6 +575,8 @@
     geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(normals), 3));
     geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colors), 3));
     geo.setIndex(indices);
+    geo.addGroup(0, outerIndexCount, 0);
+    geo.addGroup(outerIndexCount, indices.length - outerIndexCount, 1);
     return geo;
   }
 
@@ -892,15 +894,15 @@
     cBump.height = size;
     const b = cBump.getContext('2d');
 
-    // Warm milk-white bone-china (#fffdf7) with subtle rounded-edge bevel highlight
+    // Neutral-clean porcelain face gradient (multiplied by bone-china material color #F4EFE6)
     const baseGrad = g.createRadialGradient(size * 0.42, size * 0.38, size * 0.08, size * 0.5, size * 0.5, size * 0.76);
-    baseGrad.addColorStop(0, '#fffefb');
-    baseGrad.addColorStop(0.68, '#fffaf0');
-    baseGrad.addColorStop(1, '#f3e7d4');
+    baseGrad.addColorStop(0, '#ffffff');
+    baseGrad.addColorStop(0.68, '#faf7f1');
+    baseGrad.addColorStop(1, '#ece4d5');
     g.fillStyle = baseGrad;
     g.fillRect(0, 0, size, size);
 
-    g.strokeStyle = 'rgba(255, 251, 242, 0.42)';
+    g.strokeStyle = 'rgba(255, 255, 255, 0.35)';
     g.lineWidth = 10;
     roundRectPath(g, 18, 18, size - 36, size - 36, 54);
     g.stroke();
@@ -923,8 +925,8 @@
 
       // Soft concave rim bevel shadow
       const rim = g.createRadialGradient(cx, cy, r * 0.85, cx, cy, r * 1.24);
-      rim.addColorStop(0, 'rgba(55, 42, 30, 0.28)');
-      rim.addColorStop(1, 'rgba(55, 42, 30, 0)');
+      rim.addColorStop(0, 'rgba(58, 42, 26, 0.34)');
+      rim.addColorStop(1, 'rgba(58, 42, 26, 0)');
       g.fillStyle = rim;
       g.beginPath();
       g.arc(cx, cy, r * 1.24, 0, Math.PI * 2);
@@ -1062,9 +1064,9 @@
     const pmrem = new THREE.PMREMGenerator(renderer);
     pmrem.compileEquirectangularShader();
 
-    // Warm neutral studio void + warm ivory/champagne strips (no cold blue wash)
+    // High-contrast studio environment with dark slate-neutral backdrop and crisp pure-white softbox strips
     const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color(0x05070e);
+    envScene.background = new THREE.Color(0x161b26);
 
     const addStrip = (w, h, r, g, b, pos, lookAt) => {
       const col = new THREE.Color();
@@ -1076,12 +1078,13 @@
       envScene.add(mesh);
     };
 
-    addStrip(24, 24, 0.04, 0.09, 0.22, [0, -10, 0], [0, 0, 0]);           // Deep navy velvet bottom bounce
-    addStrip(14, 2.6, 3.0, 2.7, 2.1, [-1.2, 10.5, 2.6], [0, 0.8, 0]);   // Overhead warm champagne ribbon
-    addStrip(3.2, 12, 3.4, 3.0, 2.3, [-10.5, 4.8, 4.2], [0, 1.2, 0]);   // Left-front warm ivory key softbox
-    addStrip(2.8, 12, 0.22, 0.34, 0.62, [10.5, 2.4, 1.2], [0, 1.2, 0]); // Right-side dim cool-navy studio bounce
+    addStrip(26, 26, 0.06, 0.12, 0.28, [0, -10, 0], [0, 0, 0]);          // Deep royal-blue velvet bottom bounce
+    addStrip(14, 2.2, 5.2, 5.1, 4.9, [-3.6, 11.5, 3.2], [0, 0.8, 0]);   // Overhead top-left key softbox strip
+    addStrip(2.2, 13, 4.8, 4.7, 4.5, [-10.5, 4.5, 5.5], [0, 1.2, 0]);   // Front-left vertical softbox strip
+    addStrip(1.8, 10, 3.2, 3.25, 3.4, [10.2, 5.2, 5.8], [0, 1.2, 0]);   // Front-right accent softbox strip
+    addStrip(12, 2.0, 4.0, 4.1, 4.4, [1.5, 10.2, -9.5], [0, 1.2, 0]);   // Upper-rear rim softbox strip
 
-    const rt = pmrem.fromScene(envScene, 0.025);
+    const rt = pmrem.fromScene(envScene, 0.015);
     pmrem.dispose();
     return rt.texture;
   }
@@ -1138,7 +1141,7 @@
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       this.renderer.outputEncoding = THREE.sRGBEncoding;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 1.18;
+      this.renderer.toneMappingExposure = 1.03;
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       this.renderer.setClearColor(0x030d28, 1);
@@ -1175,14 +1178,14 @@
         envMapIntensity: 1.1
       });
 
-      // Warm-white sky + soft warm-cream ground bounce so cup interior & shadow faces stay bright cream, never gray
-      const hemi = new THREE.HemisphereLight(0xfffaf0, 0xf3e4cc, 0.58);
+      // Sculpted ~3:1 studio lighting with warm cream bounce (no flat over-exposure)
+      const hemi = new THREE.HemisphereLight(0xfff9f0, 0xe8d9c2, 0.30);
       this.scene.add(hemi);
-      const ambient = new THREE.AmbientLight(0xfff8ee, 0.28);
+      const ambient = new THREE.AmbientLight(0xfff6e8, 0.10);
       this.scene.add(ambient);
 
       // Main warm key light from upper-left-front
-      const key = new THREE.DirectionalLight(0xfff3de, 1.55);
+      const key = new THREE.DirectionalLight(0xfff5e6, 1.65);
       key.position.set(-4.8, 8.4, 5.2);
       key.castShadow = true;
       key.shadow.mapSize.set(2048, 2048);
@@ -1195,18 +1198,18 @@
       key.shadow.camera.bottom = -sc;
       key.shadow.bias = -0.0004;
       key.shadow.normalBias = 0.02;
-      key.shadow.radius = 3.0;
+      key.shadow.radius = 2.6;
       this.scene.add(key);
 
       // Overhead warm SpotLight for subtle tabletop pool (shifted left to reinforce chiaroscuro)
-      const spot = new THREE.SpotLight(0xfff1dc, 0.75, 34, Math.PI / 4.2, 0.82, 1.35);
+      const spot = new THREE.SpotLight(0xfff4e4, 0.55, 34, Math.PI / 4.2, 0.80, 1.35);
       spot.position.set(-2.2, 11.2, 4.4);
       spot.target.position.set(0, 0.6, 0);
       this.scene.add(spot);
       this.scene.add(spot.target);
 
       // Warm back-left rim light carving the left silhouette edge
-      const rim = new THREE.DirectionalLight(0xffe4b8, 0.32);
+      const rim = new THREE.DirectionalLight(0xfff0dc, 0.42);
       rim.position.set(-6.2, 5.4, -4.8);
       this.scene.add(rim);
 
@@ -1215,8 +1218,8 @@
       this.peekLight.position.set(0, 1.15, 0.45);
       this.scene.add(this.peekLight);
 
-      // Subtle back-right warm-cream silhouette bounce keeping shadow faces warm and clean
-      const fill = new THREE.DirectionalLight(0xffeed8, 0.30);
+      // Subtle back-right warm-cream silhouette bounce keeping shadow faces warm and sculpted
+      const fill = new THREE.DirectionalLight(0xffeed8, 0.18);
       fill.position.set(6.2, 1.8, -2.6);
       this.scene.add(fill);
 
@@ -1399,23 +1402,22 @@
 
       const geom = createRoundedBoxGeometry(DIE_SIZE, DIE_SIZE, DIE_SIZE, 0.175, 8);
       const faceOrder = [3, 4, 1, 6, 2, 5];
-      const porcelainSheen = new THREE.Color(0xfff6e8).convertSRGBToLinear().multiplyScalar(0.18);
-      const warmDieEmissive = new THREE.Color(0xfff6e8).convertSRGBToLinear();
       this.dieMaterials = faceOrder.map((face) => {
         const { map, bumpMap } = makeDieFaceTextures(face);
         return new THREE.MeshPhysicalMaterial({
           map,
-          color: new THREE.Color(0xfffdf7).convertSRGBToLinear(),
+          color: new THREE.Color(0xF4EFE6).convertSRGBToLinear(),
           bumpMap,
-          bumpScale: 0.044,
-          roughness: 0.28,
+          bumpScale: 0.048,
+          roughness: 0.16,
           metalness: 0.0,
-          emissive: warmDieEmissive,
-          emissiveIntensity: 0.09,
-          clearcoat: 0.55,
-          clearcoatRoughness: 0.12,
-          sheen: porcelainSheen,
-          envMapIntensity: 0.58
+          emissive: new THREE.Color(0x000000),
+          emissiveIntensity: 0.0,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.06,
+          ior: 1.54,
+          reflectivity: 0.9,
+          envMapIntensity: 1.0
         });
       });
 
@@ -1530,17 +1532,18 @@
       this.cupPivot.add(this.cupHinge);
       this.scene.add(this.cupPivot);
 
-      // Pure warm milk-white ceramic (#fffdf7) with zero metalness & gentle warm emissive shadow lift
+      // Glossy glazed bone-china porcelain (#F4EFE6) with crisp clearcoat & zero external emissive
       const ceramicMat = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(0xfffdf7).convertSRGBToLinear(),
-        roughness: 0.28,
+        color: new THREE.Color(0xF4EFE6).convertSRGBToLinear(),
+        roughness: 0.16,
         metalness: 0.0,
-        emissive: new THREE.Color(0xfff6e8).convertSRGBToLinear(),
-        emissiveIntensity: 0.10,
-        clearcoat: 0.55,
-        clearcoatRoughness: 0.12,
-        sheen: new THREE.Color(0xfff6e8).convertSRGBToLinear().multiplyScalar(0.18),
-        envMapIntensity: 0.62
+        emissive: new THREE.Color(0x000000),
+        emissiveIntensity: 0.0,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.06,
+        ior: 1.54,
+        reflectivity: 0.9,
+        envMapIntensity: 1.02
       });
 
       // Rich high-saturation coral-orange (#d9431a)
@@ -1574,11 +1577,17 @@
 
       const goldMat = this.goldMat;
 
-      // Single one-piece monolithic warm-white bone-china cup (seamless outer shell + rounded rim bevel + matching ceramic inner cavity)
+      // Single one-piece monolithic bone-china cup (group 0: outer glazed shell, group 1: gently warm-lit inner cavity)
       const cupGeom = createSeamlessHollowCupGeometry(CUP_W, CUP_H, CUP_D);
-      const cupBodyMat = ceramicMat.clone();
-      cupBodyMat.vertexColors = true;
-      const cupMesh = new THREE.Mesh(cupGeom, cupBodyMat);
+      const cupOuterMat = ceramicMat.clone();
+      cupOuterMat.vertexColors = true;
+      const cupInnerMat = cupOuterMat.clone();
+      cupInnerMat.emissive = new THREE.Color(0xfff0dc).convertSRGBToLinear();
+      cupInnerMat.emissiveIntensity = 0.04;
+      cupInnerMat.clearcoat = 0.85;
+      cupInnerMat.clearcoatRoughness = 0.08;
+      cupInnerMat.envMapIntensity = 0.85;
+      const cupMesh = new THREE.Mesh(cupGeom, [cupOuterMat, cupInnerMat]);
       cupMesh.castShadow = true;
       cupMesh.receiveShadow = true;
       this.cupBody.add(cupMesh);
@@ -2106,10 +2115,10 @@
 
       const openFactor = openT;
       if (this.peekLight) {
-        this.peekLight.intensity = openFactor * 1.35;
+        this.peekLight.intensity = openFactor * 0.55;
       }
       if (this.dieMaterials) {
-        const dieEnv = lerp(0.38, 0.66, Math.min(1, openFactor * 1.35));
+        const dieEnv = lerp(0.58, 1.02, Math.min(1, openFactor * 1.35));
         for (let i = 0; i < this.dieMaterials.length; i++) {
           this.dieMaterials[i].envMapIntensity = dieEnv;
         }
